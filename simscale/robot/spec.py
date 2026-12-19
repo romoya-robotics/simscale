@@ -52,7 +52,7 @@ class RobotSpec:
         if not isinstance(mirrors, list):
             raise ValueError(f"Expected a list of mirror_joints, got {mirrors!r}")
         self._grippers = {
-            side: GripperSpec(
+            side.value: GripperSpec(
                 command_joint=gripper.get("command_joint"),
                 mirror_joints=tuple(mirrors),
                 open_m=gripper.get(f"{side.value}_finger_open_pos"),
@@ -62,7 +62,7 @@ class RobotSpec:
         }
 
     def gripper_for(self, side: Side) -> GripperSpec:
-        return self._grippers[side]
+        return self._grippers[side.value]
 
     # ---- gripper -------------------------------------------------------
     @property
