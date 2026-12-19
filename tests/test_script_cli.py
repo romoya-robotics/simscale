@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -24,19 +25,15 @@ EVALUATE = "eval/evaluate.py"
 EVALUATION = "--task PutPotOnCooktop-v0 --policy m:f --asset-category pot=Pot_eval --asset-category cooktop=Cooktop_eval"
 DEMOS = ("PutPotOnCooktop", "HangMugOnTree", "PutChargerInDrawer")
 PROFILES = ("original", "balanced", "quality")
-SIM = (
-    "--headless --device cpu --enable_cameras --camera_renderer isaac_rtx --ovrtx_profile original "
-    "--newton_profile quality --render_profile balanced --ovrtx_product_layout separate --ovrtx_antialiasing FXAA "
-    "--visualizer kit --livestream 1 --xr --experience sim.kit --kit_args debug --verbose --info --deterministic "
-    "--anim_recording_enabled --anim_recording_start_time 1.5 --anim_recording_stop_time 3.5 --max_visible_envs 4"
-)
+SIM = ("--headless --device cpu --enable_cameras --camera_renderer isaac_rtx --ovrtx_profile original "
+       "--newton_profile quality --render_profile balanced --ovrtx_product_layout separate --ovrtx_antialiasing FXAA "
+       "--visualizer kit --livestream 1 --xr --experience sim.kit --kit_args debug --verbose --info --deterministic "
+       "--anim_recording_enabled --anim_recording_start_time 1.5 --anim_recording_stop_time 3.5 --max_visible_envs 4")
 IMAGES = "--camera_width 64 --camera_height 48 --image_downsample_factor 2 --observation_modalities rgb"
-APPEARANCE = (
-    "--discard_first_n_frames 9 --discard_last_n_frames 8 --enable_domain_randomization "
-    "--hdris_path sky --materials_path surfaces --enable_material_replacement --disable_material_properties "
-    "--save_lerobot --remove_stats --resume --task_profile profile.json --seed 7 --asset pot=one "
-    "--assets_root_path objects --enable_gripper_clamp --task_description sample"
-)
+APPEARANCE = ("--discard_first_n_frames 9 --discard_last_n_frames 8 --enable_domain_randomization "
+              "--hdris_path sky --materials_path surfaces --enable_material_replacement --disable_material_properties "
+              "--save_lerobot --remove_stats --resume --task_profile profile.json --seed 7 --asset pot=one "
+              "--assets_root_path objects --enable_gripper_clamp --task_description sample")
 OTHER_MATERIALS = "--disable_material_replacement --enable_material_properties"
 GENERATION = "--task pot --input_file in.hdf5 --output_root out"
 ANNOTATION = "--task pot --input_file in.hdf5 --output_file out.hdf5"
@@ -57,9 +54,7 @@ OUTPUT_CHECKS = (
                                     for demo in DEMOS for operation in ("annotate", "generate", "ik"))),
     ("checks/check_yam_sysid.py", *(f"--headless --side {side} --recording in.hdf5" for side in ("left", "right"))),
     ("checks/check_yam_viewports.py", ""),
-    ("checks/check_yam_teleop.py", "--headless"),
-    ("checks/check_yam_overlays.py", "--headless"),
-    ("checks/check_yam_policy.py", "--headless"),
+    *((f"checks/check_yam_{name}.py", "--headless") for name in ("teleop", "overlays", "policy")),
 )
 CASES = (
     *(Command(script, "", ("--repeat", "--write-golden", *(f"--output-dir out {flags}" for flags in options)))
@@ -105,17 +100,14 @@ CASES = (
 
 class Probe(Enum):
     ARGUMENTS, GOLDEN, EXISTING = range(3)
-    FAILED_WORKER = (7,)
-    BOTH_SUCCEED = (0, 0)
-    FIRST_FAILS = (7, 0)
-    SECOND_FAILS = (0, 7)
+    FAILED_WORKER, BOTH_SUCCEED, FIRST_FAILS, SECOND_FAILS = (7,), (0, 0), (7, 0), (0, 7)
 
 
 def offline(root):
-    excluded = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
-    env = {name: value for name, value in os.environ.items() if name not in excluded}
-    return dict(env, UV_OFFLINE="1", HF_HUB_OFFLINE="1", TMPDIR=str(root), PYTHONHASHSEED="0",
-                PYTHONNOUSERSITE="1", COLUMNS="80")
+    excluded = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "SIMSCALE_ROBOT_CONFIG")
+    env = {k: v for k, v in os.environ.items() if k not in excluded and not k.startswith("GIT_")}
+    return dict(env, UV_OFFLINE="1", HF_HUB_OFFLINE="1", TMPDIR=str(root), PYTHONHASHSEED="0", PYTHONNOUSERSITE="1",
+                COLUMNS="80", GIT_ALLOW_PROTOCOL="", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
 
 def probe():
@@ -170,31 +162,39 @@ def probe():
             runpy.run_path(script, run_name="__main__")
 
 
-class ScriptCliTest(unittest.TestCase):
-    def test_pinned_commits(self):
-        for commit in (REFERENCE, PRODUCTION):
-            subprocess.run(["git", "--no-lazy-fetch", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=ROOT, check=True)
-
-    @classmethod
-    def setUpClass(cls):
-        folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir=ROOT))).resolve()
+@contextmanager
+def checkouts():
+    with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
+        folder = Path(temporary).resolve()
         reference, candidate = folder / "before", folder / "actual"
-        cls.roots = (reference, candidate)
-        for path, commit in ((reference, REFERENCE), *((root / "pinned", PRODUCTION) for root in cls.roots)):
+        env = offline(folder)
+        for path, commit in ((reference, REFERENCE), (reference / "pinned", PRODUCTION), (candidate / "pinned", PRODUCTION)):
             path.resolve().relative_to(folder)
-            subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", ROOT, path], check=True)
+            subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", ROOT, path],
+                           env=dict(env, GIT_ALLOW_PROTOCOL="file"), check=True)
             path.resolve().relative_to(folder)
-            subprocess.run(["git", "--no-lazy-fetch", "checkout", "--quiet", "--detach", commit], cwd=path, check=True)
-        files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
+            subprocess.run(["git", "checkout", "--quiet", "--detach", commit], cwd=path, env=env, check=True)
+        files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, env=env, text=True)
         for name in files.rstrip("\0").split("\0"):
             target = candidate / name
             (folder / target.parent.resolve().relative_to(folder)).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, folder / target.resolve().relative_to(folder))
-        for root in cls.roots:
+        for root in reference, candidate:
             for project in (root, root / CONTROL):
                 (project / ".venv").resolve().relative_to(folder)
                 subprocess.run(["uv", "sync", "--locked", "--offline", "--quiet"],
                                cwd=project, env=offline(root), check=True)
+        yield reference, candidate
+
+
+class ScriptCliTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.roots = cls.enterClassContext(checkouts())
+
+    def test_pinned_commits(self):
+        for commit in (REFERENCE, PRODUCTION):
+            subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=ROOT, env=offline(ROOT), check=True)
 
     def test_offline_projects(self):
         for root in self.roots:
@@ -207,12 +207,10 @@ class ScriptCliTest(unittest.TestCase):
 
     def invoke(self, root, script, *args, mode: Probe | None = None, status=0):
         project = root / CONTROL if script == HARDWARE else root
-        command = [project / ".venv/bin/python"]
-        if mode is not None:
-            command.extend((__file__, mode.name))
+        probe_args = (__file__, mode.name) if mode is not None else ()
         cwd = root / "pinned" if args == ("--write-golden",) else root
-        result = subprocess.run([*command, f"scripts/{script}", *args], cwd=cwd, env=offline(root),
-                                text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+        result = subprocess.run([project / ".venv/bin/python", *probe_args, f"scripts/{script}", *args], cwd=cwd,
+                                env=offline(root), text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
         self.assertEqual(result.returncode, status, (result.args, result.stdout, result.stderr))
         if mode is Probe.EXISTING:
             self.assertIn("FileExistsError", result.stderr)
@@ -254,8 +252,10 @@ class ScriptCliTest(unittest.TestCase):
             shutil.copytree(root / "scripts/checks", target)
             self.assertIn("CHILD", self.invoke(root, REPLAY, "--write-golden", mode=Probe.FAILED_WORKER, status=7))
             for command, status in (("demos", 7), ("mimic", 7), ("sysid", 1)):
-                output = self.invoke(root, f"checks/check_yam_{command}.py", mode=Probe.FAILED_WORKER, status=status)
-                self.assertIn("CHILD", output)
+                script = f"checks/check_yam_{command}.py"
+                flags = ("--side", "left") if command == "sysid" else ("--demo", "PutPotOnCooktop")
+                self.invoke(root, script, *flags, status=2)
+                self.assertIn("CHILD", self.invoke(root, script, mode=Probe.FAILED_WORKER, status=status))
             output_dir = (root / "eval-output").resolve().relative_to(root)
             output = self.invoke(root, EVALUATE, *EVALUATION.split(), "--output-root", str(output_dir),
                                  mode=Probe.FAILED_WORKER, status=1)
