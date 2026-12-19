@@ -138,8 +138,7 @@ class OutputPathTest(unittest.TestCase):
 
     def test_dangling_link(self):
         commands = cli.ScriptCliTest()
-        self.addCleanup(commands.doClassCleanups)
-        commands.setUpClass()
+        checkouts = self.enterContext(cli.checkouts())
         for command in COMMANDS:
             with self.subTest(command=command), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary).resolve()
@@ -153,7 +152,7 @@ class OutputPathTest(unittest.TestCase):
                 self.assertEqual(output.readlink(), target)
                 self.assertFalse(target.exists())
 
-                for checkout in commands.roots:
+                for checkout in checkouts:
                     self.assertTrue(output.parent.resolve().is_relative_to(root))
                     commands.invoke(checkout, f"checks/check_yam_{command}.py", "--output-dir", str(output),
                                     mode=cli.Probe.EXISTING, status=1)
