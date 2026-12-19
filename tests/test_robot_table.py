@@ -21,6 +21,19 @@ class RobotTableTest(unittest.TestCase):
             self.assertEqual(arm.home_rad, (0.0,) * 6)
             self.assertEqual(spec.articulations[name].usd_path, "simscale/robot/yam/arm/yam.usd")
 
+    def test_wrist_cameras_follow_physical_arms(self):
+        spec = get_robot(overrides={
+            "arms": {"left": {"prim_root": "West"}, "right": {"prim_root": "East"}},
+            "manipulators": {"left_arm": {"articulation": "right_arm"}, "right_arm": {"articulation": "left_arm"}},
+        })
+        self.assertEqual(spec.camera_prim_path("left_wrist"), "{ENV_REGEX_NS}/West/arm/link_6/wrist_camera")
+        self.assertEqual(spec.camera_prim_path("right_wrist"), "{ENV_REGEX_NS}/East/arm/link_6/wrist_camera")
+        self.assertEqual(spec.camera_prim_path("top"), "{ENV_REGEX_NS}/TopCamera")
+        override = {"cameras": {"left_wrist": {"prim_path": "{ENV_REGEX_NS}/CustomCamera"}}}
+        self.assertEqual(get_robot(overrides=override).camera_prim_path("left_wrist"), "{ENV_REGEX_NS}/CustomCamera")
+        with self.assertRaisesRegex(ValueError, "middle"):
+            get_robot(overrides={"cameras": {"left_wrist": {"prim_path": {"arm": "middle"}}}})
+
     def test_calibration_overrides(self):
         points = [[0, 0, 1], [0, 1, 0], [0, -1, 0]]
         model = {"usd_file": "other.usd", "finger_keypoints": {"lf": points}}

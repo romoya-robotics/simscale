@@ -97,6 +97,14 @@ class RobotSpec:
                 raise ValueError(f"Repeated articulation: {articulation.name!r}")
             self.articulations[articulation.name] = articulation
         self._arm_keys = {arm["name"]: key for key, arm in self.arms.items()}
+        self._camera_paths = {k: _mapping("camera", self.cameras[k]).get("prim_path") for k in self.camera_names}
+        for name, mount in self._camera_paths.items():
+            if isinstance(mount, dict) and mount.keys() == {"arm", "path"}:
+                arm = _lookup("camera arm", self.arms, mount["arm"])
+                path = validated_name("camera path", mount["path"])
+                self._camera_paths[name] = f"{{ENV_REGEX_NS}}/{arm['prim_root']}/{path}"
+            elif not isinstance(mount, str) or not mount.strip():
+                raise ValueError(f"Invalid camera prim_path for {name}: {mount!r}")
 
         fingers = _mapping("fingers", data.get("fingers"))
         overrides = self.gripper_model_config.get("finger_keypoints", {})
@@ -111,7 +119,7 @@ class RobotSpec:
 
         rows = _mapping("manipulators", data.get("manipulators"))
         self.manipulators = tuple(self._parse_arm(key, _mapping(key, row), pads, grippers) for key, row in rows.items())
-        self._by_side = {m.side: m for m in self.manipulators}
+        self._by_side = {m.side.value: m for m in self.manipulators}
         self._by_name = {m.name: m for m in self.manipulators}
         if len(self._by_side) != len(rows):
             raise ValueError(f"Repeated manipulator side: {[m.side for m in self.manipulators]}")
@@ -132,7 +140,7 @@ class RobotSpec:
         )
 
     def manipulator_for(self, side: Side) -> Manipulator:
-        return self._by_side[side]
+        return self._by_side[side.value]
 
     def manipulator_named(self, name: str) -> Manipulator:
         return self._by_name[name]
@@ -317,7 +325,7 @@ class RobotSpec:
         Returns:
             str: Its prim path; the parent prim decides world-fixed vs arm-mounted.
         """
-        return self.raw["cameras"][name]["prim_path"]
+        return self._camera_paths[name]
 
     def camera_lerobot_key(self, name: str) -> str:
         """LeRobot dataset RGB key for a camera (``observation.images.<key>``).

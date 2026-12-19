@@ -4,12 +4,17 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from isaaclab.utils.dict import to_dict
 
 from simscale.robot.manipulator import GripperSpec, Side
 from simscale.robot.spec import get_robot
 
 
 class GripperTest(unittest.TestCase):
+    def test_robot_spec_config_export(self):
+        config = to_dict({"_robot_spec": get_robot()})
+        self.assertEqual(config["_robot_spec"]["name"], "yam")
+
     def test_direction_comparisons(self):
         envs = Path(__file__).resolve().parents[1] / "simscale/envs"
         violations = []
