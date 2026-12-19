@@ -68,11 +68,7 @@ if __name__ == "__main__":
     if args.write_golden:
         argv = [sys.argv[0], "--headless", "--recording", str(RECORDING)]
         raise SystemExit(check_common.run_golden(OUTPUT_NAMES, argv, args))
-    if args.output_dir:
-        args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
-        if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
-            parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
-        args.output_dir.mkdir(parents=True)
+    args.output_dir = check_common.create_output_dir(parser, args.output_dir)
     if not args.side:
         with nullcontext() if args.output_dir else check_common.golden_files(write=False):
             raise SystemExit(check_fits(args))

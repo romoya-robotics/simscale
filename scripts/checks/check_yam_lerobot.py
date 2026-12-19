@@ -168,11 +168,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.repeat:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
-    if args.output_dir is not None:
-        args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
-        if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
-            parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
-        args.output_dir.mkdir(parents=True)
+    args.output_dir = check_common.create_output_dir(parser, args.output_dir)
 
     script = check_common.REPO_ROOT / "scripts/replay_data.py"
     spec = importlib.util.spec_from_file_location("replay_data", script)

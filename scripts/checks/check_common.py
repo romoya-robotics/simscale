@@ -158,6 +158,16 @@ def add_check_args(parser: argparse.ArgumentParser) -> None:
     mode.add_argument("--output-dir", type=Path, help="Write outputs to a new folder without comparing them.")
 
 
+def create_output_dir(parser: argparse.ArgumentParser, path: Path | None) -> Path | None:
+    if path is None:
+        return None
+    output = path.parent.resolve() / path.name
+    if output.is_relative_to(GOLDEN_DIR.resolve()):
+        parser.error(f"--output-dir must be outside the golden directory, found {output}")
+    output.mkdir(parents=True)
+    return output
+
+
 def assert_layer_units(stage, usd, usd_geom) -> None:
     layers = [layer for layer in stage.GetUsedLayers() if not layer.anonymous]
     for layer in layers:
