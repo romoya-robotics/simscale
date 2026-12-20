@@ -48,7 +48,10 @@ def migrate_robot_config(config: dict) -> dict:
     if isinstance(robot, dict):
         robot.pop("_grippers", None)
         sections = {"arms", "cameras", "controller", "controller_randomization", "fingers", "grasp", "gripper", "physics"}
-        if isinstance(raw := robot.get("raw"), dict) and robot.get("name") == "yam" and sections <= raw.keys():
+        legacy_fields = {"model", "models", "attach_link", "finger_friction",
+                         "left_finger_open_pos", "left_finger_closed_pos", "right_finger_open_pos", "right_finger_closed_pos"}
+        if (isinstance(raw := robot.get("raw"), dict) and robot.get("name") == "yam" and sections <= raw.keys()
+                and isinstance(gripper := raw["gripper"], dict) and legacy_fields <= gripper.keys()):
             robot["raw"] = RobotSpec("yam", raw).raw
         else:
             normalize_gripper_positions(raw)

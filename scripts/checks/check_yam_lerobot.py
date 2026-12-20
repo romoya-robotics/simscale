@@ -200,6 +200,7 @@ if __name__ == "__main__":
                 "--assets_root_path", str(check_common.REPO_ROOT / "objects"), "--replay_mode", "action",
                 "--save_lerobot", "--enable_gripper_clamp", "--device", "cpu", "--seed", "0",
                 "--enable_cameras", "--camera_renderer", "isaac_rtx", "--camera_width", "64", "--camera_height", "48",
+                *check_common.golden_camera_args(),
                 "--discard_first_n_frames", "0", "--discard_last_n_frames", "0",
             ]
             with patch.object(sys, "argv", argv):

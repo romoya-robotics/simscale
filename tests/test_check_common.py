@@ -154,6 +154,41 @@ class ComparisonTest(unittest.TestCase):
             with self.assertRaises(check_common.CheckFailed), check_common.golden_files(write=False):
                 self.fail("Read a partially restored recording")
 
+    def test_golden_camera_options(self):
+        option = "--kit_args=--/exts/omni.kit.renderer.core/present/enabled=false"
+        for command in ("lerobot", "demos"):
+            for flags, expected in ((["--write-golden"], [option]), (["--output-dir", command], [])):
+                with self.subTest(command=command, flags=flags):
+                    self._assert_camera_options(command, flags, expected)
+
+    def _assert_camera_options(self, command, flags, expected):
+        with tempfile.TemporaryDirectory(prefix="replay:") as temporary:
+            repo = Path(temporary).resolve()
+            write = partial(write_fixture, repo)
+            write(repo / "scripts/replay_data.py", """import sys
+print("KIT", [arg for arg in sys.argv if arg.startswith("--kit_args")])
+raise SystemExit(7)
+""")
+            golden = self.set_up_golden_repo(repo)
+            source = Path("scripts/checks")
+            checks = repo / source
+            common = (source / "check_common.py").read_text()
+            write(checks / "check_common.py", common + f"\nGOLDEN_CODE_COMMIT = {check_common.GOLDEN_CODE_COMMIT!r}\n")
+            recording = ("data/golden/yam_replay.hdf5" if command == "lerobot" else
+                         "data/demos/PutPotOnCooktop/human_source/teleop/pot_000000.hdf5")
+            for name in ("check_yam_lerobot.py", "check_yam_demos.py", recording):
+                target = checks / name
+                self.assertTrue(target.parent.resolve().is_relative_to(repo))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                self.assertTrue(target.resolve().is_relative_to(repo))
+                target.write_bytes((source / name).read_bytes())
+            script = checks / f"check_yam_{command}.py"
+            output = golden if "--write-golden" in flags else repo / flags[1]
+            self.assertTrue(output.resolve().is_relative_to(repo))
+            result = subprocess.run([sys.executable, script, *flags], cwd=repo, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertIn(f"KIT {expected}", result.stdout.splitlines())
+
     def test_golden_replay_isolated_from_git_replacements_and_source_edits(self):
         with tempfile.TemporaryDirectory(prefix="replay:") as root, patch.object(tempfile, "tempdir", root):
             repo = Path(root).resolve()
