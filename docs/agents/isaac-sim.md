@@ -19,6 +19,9 @@
 - When a check keeps a value from a simulation buffer, copy it in the statement that reads it. Use a copy that owns its memory, such as one from `Tensor.clone`. A tensor, a Warp array, and their NumPy arrays can share the memory of the buffer. A later write to the buffer then changes the kept value.
 - When the changed code uses rendered images, the check renders. It asserts that each step rendered at least one frame.
 - When the changed code opens or binds a viewport, the check runs with that viewport. It asserts that each viewport rendered at least one frame per step.
+- When a change affects task restoration, compare a restored task with a fresh task after simulator startup. Give both tasks the same final settings and seed. Check each affected value in the simulator.
+- When a restore can change defaults and task overrides together, test both in one restore. Use different values. Check that the simulator uses the task override.
+- When a restore can change which sensors exist, test adding and removing sensors. Check the active sensors and their data after reset.
 - Use Isaac Sim checks to test the code that imports Isaac Sim or Isaac Lab modules, and each asset that Isaac Sim loads. Assert the units and the up axis of each asset.
 - An Isaac Sim check can read each NVIDIA asset that the code or an asset under test loads from a URL. Examples are the Isaac Lab ground plane and the MDL materials of the workstation asset. This is an exception to "Use no network" in `AGENTS.md` and to `docs/agents/websites.md`.
 - Before each commit that changes such code or asset, run the Isaac Sim checks that use it.
