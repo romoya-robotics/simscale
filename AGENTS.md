@@ -32,6 +32,7 @@ The answer is the result, the decision, or the failure that the reader needs. Ja
 | Commit a change | `docs/agents/commit-review.md` |
 | Write or test Python code, or a script that edits documents | `docs/agents/python.md` |
 | Use Isaac Sim, or change its install, type checks, code that imports it or Isaac Lab, an asset that it loads, or that asset's build or check | `docs/agents/isaac-sim.md` |
+| Change how Isaac Sim environments restore saved settings | `docs/agents/isaac-sim.md` |
 | Write or change a skill, its scripts, or its scenarios | `docs/agents/skills.md` |
 | Send an automated request to a website | `docs/agents/websites.md` |
 | Save or read a memory file, or work as a subagent in Claude Code | `docs/agents/claude-code.md` |
