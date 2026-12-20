@@ -100,7 +100,7 @@ class PortalSimServer:
                      self._rpc.get_right_joint_pos(), self._rpc.get_right_gripper_pos()]
 
     def _gripper_limits(self):
-        spec = self._rpc.task_env.cfg._robot_spec
+        spec = self._rpc.task_env.robot.spec
         return {side: [spec.finger_closed(side), spec.finger_open(side)]
                 for side in ("left", "right")}
 

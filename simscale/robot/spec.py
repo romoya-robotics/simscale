@@ -29,6 +29,21 @@ _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs",
 _CONTACT_SENSOR_SUFFIX = "_contact"
 
 
+def _read_robot_yaml(name: str) -> dict:
+    return yaml.safe_load(Path(_ROBOT_CFG_DIR, f"{name}.yaml").read_text(encoding="utf-8"))
+
+
+def _normalize_gripper_positions(raw: dict) -> None:
+    if isinstance(gripper := raw.get("gripper"), dict):
+        for side in Side:
+            for key in (f"{side.value}_finger_open_pos", f"{side.value}_finger_closed_pos"):
+                if type(value := gripper.get(key)) is int:
+                    try:
+                        gripper[key] = float(value)
+                    except OverflowError as error:
+                        raise ValueError(f"Invalid {key}: {value!r}") from error
+
+
 def _mapping(field: str, value: dict) -> dict:
     if not isinstance(value, dict) or not value:
         raise ValueError(f"Expected a nonempty {field} mapping, got {value!r}")
@@ -49,7 +64,10 @@ def _lookup(field: str, table: dict, key: str):
     return table[key]
 
 
-def _normalize_camera_mounts(raw: dict) -> None:
+def _normalize_raw(raw: dict) -> None:
+    _normalize_gripper_positions(raw)
+    if isinstance(rows := raw.get("manipulators"), dict):
+        raw["manipulators"] = {name: deepcopy(row) for name, row in rows.items()}
     cameras = raw.get("cameras", {})
     if not isinstance(cameras, dict):
         raise ValueError(f"Invalid cameras: {cameras!r}")
@@ -71,10 +89,14 @@ def migrate_robot_config(config: dict) -> dict:
     """Copy a saved task or patch for Isaac Lab's from_dict, dropping derived robot fields."""
     result = deepcopy(config)
     robot = result.get("_robot_spec")
-    if isinstance(robot, dict) and isinstance(robot.get("raw"), dict):
+    if isinstance(robot, dict):
         for key in ("_grippers", "articulations", "_arm_keys", "_camera_paths", "manipulators", "_by_side", "_by_name"):
             robot.pop(key, None)
-        _normalize_camera_mounts(robot["raw"])
+        sections = {"arms", "cameras", "controller", "controller_randomization", "fingers", "grasp", "gripper", "physics"}
+        if isinstance(raw := robot.get("raw"), dict) and robot.get("name") == "yam" and sections <= raw.keys():
+            robot["raw"] = RobotSpec("yam", raw).raw
+        elif isinstance(raw, dict):
+            _normalize_raw(raw)
     return result
 
 
@@ -100,7 +122,20 @@ class RobotSpec:
         """
         self.name = name
         self.raw = deepcopy(_mapping("robot", data))
-        _normalize_camera_mounts(self.raw)
+        arms = self.raw.get("arms")
+        if (name == "yam" and {"fingers", "cameras"} <= self.raw.keys()
+                and not {"usd_dir", "manipulators"}.intersection(self.raw)
+                and isinstance(arms, dict) and arms.keys() == {"left", "right"}
+                and all(isinstance(arm, dict) and "name" not in arm for arm in arms.values())):
+            defaults = _read_robot_yaml(name)
+            self.raw["usd_dir"] = defaults["usd_dir"]
+            self.raw["manipulators"] = defaults["manipulators"]
+            for side, arm in arms.items():
+                arm["name"] = defaults["arms"][side]["name"]
+            gripper = self.raw.get("gripper")
+            if isinstance(gripper, dict) and not {"command_joint", "mirror_joints"}.intersection(gripper):
+                gripper.update({key: defaults["gripper"][key] for key in ("command_joint", "mirror_joints")})
+        _normalize_raw(self.raw)
         self._parse()
 
     def _parse(self) -> _RobotTable:
@@ -630,9 +665,7 @@ def get_robot(name: str = "yam", overrides: dict | None = None) -> RobotSpec:
     Returns:
         RobotSpec: The parsed, structured spec (with overrides applied if given).
     """
-    path = os.path.join(_ROBOT_CFG_DIR, f"{name}.yaml")
-    with open(path, "r") as f:
-        data = yaml.safe_load(f)
+    data = _read_robot_yaml(name)
     if overrides:
         data = deep_merge(data, overrides)
     return RobotSpec(name, data)

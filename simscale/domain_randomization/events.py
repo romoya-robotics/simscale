@@ -725,23 +725,20 @@ class DomainRandomizationManager:
 
         stage = self._env.sim.stage
 
-        # Get list of assets to randomize
-        assets_to_randomize = []
+        scene = self._env.scene
+        materials = self.cfg.materials
+        assets_to_randomize = [(name, f"{scene.env_regex_ns}/{name}") for name in materials.object_names]
+        workstation = f"{scene.env_regex_ns}/Workstation"
+        if materials.randomize_workstation:
+            assets_to_randomize.append(("Workstation", workstation))
+        arm_paths = {}
+        if materials.enabled and (materials.randomize_robot_arms or materials.tint_workstation_and_robots):
+            arm_paths = {"LeftArm": scene["left_arm"].cfg.prim_path, "RightArm": scene["right_arm"].cfg.prim_path}
+            if materials.randomize_robot_arms:
+                assets_to_randomize.extend(arm_paths.items())
 
-        # Add task objects
-        object_names = self.cfg.materials.object_names
-        assets_to_randomize.extend(
-            [(name, f"/World/envs/env_{{idx}}/{name}") for name in object_names]
-        )
-
-        # Add workstation if enabled
-        if self.cfg.materials.randomize_workstation:
-            assets_to_randomize.append(("Workstation", "/World/envs/env_{idx}/Workstation"))
-
-        # Add robot arms if enabled
-        if self.cfg.materials.randomize_robot_arms:
-            assets_to_randomize.append(("LeftArm", "/World/envs/env_{idx}/LeftArm"))
-            assets_to_randomize.append(("RightArm", "/World/envs/env_{idx}/RightArm"))
+        def resolve_path(path: str, env_idx: int) -> str:
+            return path.replace(scene.env_regex_ns, scene.env_prim_paths[env_idx], 1)
 
         # Material randomization. One coherent material is rebound through the
         # asset's visual binding owners, without structurally editing a live
@@ -751,7 +748,7 @@ class DomainRandomizationManager:
             semantic_groups_per_object = self.cfg.materials.semantic_groups_per_object
             for env_idx in env_ids.tolist():
                 for asset_name, path_template in assets_to_randomize:
-                    prim_path = path_template.format(idx=env_idx)
+                    prim_path = resolve_path(path_template, env_idx)
                     prim = stage.GetPrimAtPath(prim_path)
                     if prim.IsValid():
                         # Extract object name from path (e.g., "/World/envs/env_0/obj_0" -> "obj_0")
@@ -779,19 +776,16 @@ class DomainRandomizationManager:
         if self.cfg.materials.enabled and self._material_properties is not None:
             for env_idx in env_ids.tolist():
                 for _, path_template in assets_to_randomize:
-                    prim = stage.GetPrimAtPath(path_template.format(idx=env_idx))
+                    prim = stage.GetPrimAtPath(resolve_path(path_template, env_idx))
                     if prim.IsValid():
                         self._material_properties.apply(prim)
 
         # In-place color tint for workstation and robot arms (keeps original textures)
-        if self.cfg.materials.enabled and self.cfg.materials.tint_workstation_and_robots:
-            tint_targets = []
-            tint_targets.append("/World/envs/env_{idx}/Workstation")
-            tint_targets.append("/World/envs/env_{idx}/LeftArm")
-            tint_targets.append("/World/envs/env_{idx}/RightArm")
+        if materials.enabled and materials.tint_workstation_and_robots:
+            tint_targets = [workstation, *arm_paths.values()]
             for env_idx in env_ids.tolist():
                 for path_template in tint_targets:
-                    prim_path = path_template.format(idx=env_idx)
+                    prim_path = resolve_path(path_template, env_idx)
                     prim = stage.GetPrimAtPath(prim_path)
                     if prim.IsValid():
                         _apply_color_tint_recursive(stage, prim, self.cfg.materials.tint_range)

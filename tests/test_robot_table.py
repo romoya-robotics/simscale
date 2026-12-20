@@ -5,10 +5,36 @@ from isaaclab.utils.dict import to_dict, update_class_from_dict
 
 from simscale.robot.manipulator import GripperSpec, Side
 from simscale.robot.robot import Finger, Gripper
-from simscale.robot.spec import get_robot, migrate_robot_config
+from simscale.robot.spec import RobotSpec, get_robot, migrate_robot_config
 
 
 class RobotTableTest(unittest.TestCase):
+    def test_pre_table_document(self):
+        raw = get_robot(overrides={"gripper": {"command_joint": "custom"}}).raw
+        del raw["usd_dir"], raw["manipulators"]
+        with self.assertRaisesRegex(ValueError, "usd_dir"):
+            RobotSpec("yam", raw)
+        for arm in raw["arms"].values():
+            del arm["name"]
+        spec = RobotSpec("yam", raw)
+        self.assertEqual(spec.manipulator_for(Side.RIGHT).gripper.command_joint, "custom")
+        self.assertNotIn("manipulators", raw)
+
+    def test_independent_arm_lists(self):
+        rows = get_robot().raw["manipulators"]
+        patch = {"manipulators": dict.fromkeys(rows, rows["left_arm"])}
+        saved = migrate_robot_config({"_robot_spec": {"raw": patch}})
+        for arms in (rows, saved["_robot_spec"]["raw"]["manipulators"]):
+            left, right = arms["left_arm"], arms["right_arm"]
+            left["arm_joints"][0], left["home_rad"][0] = "new_joint", 1
+            left["fingers"].reverse()
+            actual = right["arm_joints"][0], right["home_rad"][0], right["fingers"]
+            self.assertEqual(actual, ("joint1", 0, ["lf", "rf"]))
+
+    def test_cache_only_patch(self):
+        saved = {"_robot_spec": {"_camera_paths": {}, "manipulators": [], "typo": 1}}
+        self.assertEqual(migrate_robot_config(saved), {"_robot_spec": {"typo": 1}})
+
     def test_reloaded_arm_and_camera(self):
         spec = get_robot()
         arm = {"prim_root": "West", "position": [0.27, 0.31, 0.76]}

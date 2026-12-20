@@ -114,8 +114,8 @@ def check_arm_routing() -> None:
         cfg.scene.build_from_spec(RobotSpec("yam", data))
 
 
-def check_viewports() -> None:
-    with closing(pot_environment("teleoperation", enable_grasp_ray_viz=True)) as env, ExitStack() as stack:
+def check_viewports(cameras=CAMERAS, **kwargs) -> None:
+    with closing(pot_environment("teleoperation", enable_grasp_ray_viz=True, **kwargs)) as env, ExitStack() as stack:
         windows = setup_real_camera_viewports_from_scene(env.scene)
         for window in windows:
             if window is None:
@@ -136,7 +136,7 @@ def check_viewports() -> None:
             previous_m, beams_m = beams_m[-1], []
             before = [window.viewport_api.frame_info["frame_number"] for window in windows]
             env.step(targets_rad_m.flatten(1).clone())
-            for camera, api, frame in zip(CAMERAS, (w.viewport_api for w in windows), before, strict=True):
+            for camera, api, frame in zip(cameras, (w.viewport_api for w in windows), before, strict=True):
                 if str(api.camera_path) != camera or not UsdGeom.Camera.Get(env.sim.stage, camera):
                     raise check_common.CheckFailed(f"Expected camera {camera}, found {api.camera_path}")
                 if (after := api.frame_info["frame_number"]) <= frame:
@@ -147,11 +147,11 @@ def check_viewports() -> None:
         print("[CHECK] Three camera viewports advanced and each gripper had one beam in all three steps")
 
 
-def changed_prims() -> dict[str, np.ndarray]:
+def changed_prims(roots=ROOTS, **overrides) -> dict[str, np.ndarray]:
     def material_state():
         return {prop.GetPath(): prop.GetTargets() if isinstance(prop, Usd.Relationship) else
                 (prop.Get(), tuple(prop.GetConnections()), tuple((time, prop.Get(time)) for time in prop.GetTimeSamples()))
-                for root in ROOTS for prim in Usd.PrimRange(env.sim.stage.GetPrimAtPath(root))
+                for root in roots for prim in Usd.PrimRange(env.sim.stage.GetPrimAtPath(root))
                 for prop in prim.GetAuthoredProperties() if prop.GetName().startswith(("inputs:", "outputs:", "material:binding"))}
     def measure(paths, owner, name):
         operation = getattr(owner, name)
@@ -166,14 +166,14 @@ def changed_prims() -> dict[str, np.ndarray]:
     property_paths, tint_paths = set(), set()
     materials = {"randomize_robot_arms": True, "tint_workstation_and_robots": {"enabled": True}}
     with closing(pot_environment("replay", enable_domain_randomization=True, material_replacement=False, material_properties=True,
-                                config_overrides={"domain_randomization": {"materials": materials}})) as env:
+                                config_overrides={"domain_randomization": {"materials": materials}, **overrides})) as env:
         with measure(property_paths, events.MaterialPropertyRandomizer, "apply"), \
                 measure(tint_paths, events, "_apply_color_tint_recursive"):
             env.reset(seed=0)
         check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
     changes = dict(properties=np.asarray(sorted(property_paths)), tint=np.asarray(sorted(tint_paths)))
     for kind, paths in changes.items():
-        for root in ROOTS:
+        for root in roots:
             if not any(path.startswith(root + "/") for path in paths):
                 raise check_common.CheckFailed(f"{kind} changed no material under {root}")
     return changes
@@ -210,6 +210,11 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temporary:
             output = args.output_dir or Path(temporary)
             np.savez(output / OUTPUT_NAMES[0], **changed_prims())
+            robot = {"arms": {"left": {"prim_root": "West"}, "right": {"prim_root": "East"}}}
+            roots = (f"{SCENE}/West", f"{SCENE}/East")
+            cameras = (CAMERAS[0], *(f"{root}/arm/link_6/wrist_camera" for root in roots))
+            check_viewports(cameras, config_overrides={"robot": robot})
+            changed_prims(roots, robot=robot)
             with nullcontext() if args.output_dir else check_common.golden_files(write=False):
                 exit_code = check_common.finish_outputs(OUTPUT_NAMES, output, args)
     finally:

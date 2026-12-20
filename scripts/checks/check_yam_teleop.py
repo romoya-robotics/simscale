@@ -49,6 +49,12 @@ def capture(output: Path) -> None:
             command = server.methods["command_bimanual_joint_pos"].workfn
             read_positions = server.methods["get_joint_pos"].workfn
             read_observations = server.methods["get_observations"].workfn
+            env.cfg.from_dict({"_robot_spec": {"raw": {"gripper": {"left_finger_open_pos": -0.03}}}})
+            np.testing.assert_equal(env.cfg._robot_spec.finger_open("left"), -0.03)
+            limits = clients.submit(server.methods["get_gripper_limits"].workfn)
+            while wait([limits], timeout=0.001).not_done:
+                portal_server.process_pending_requests()
+            np.testing.assert_equal(limits.result(), {"left": [0.0, -0.0475], "right": [0.0, -0.0475]})
             for step, action_rad_m in enumerate(program.sequence_actions(0)):
                 command(action_rad_m)
                 if portal_server.process_pending_requests():

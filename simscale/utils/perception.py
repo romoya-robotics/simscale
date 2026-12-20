@@ -122,8 +122,7 @@ def setup_real_camera_viewports_from_scene(scene):
     """Create viewport windows bound to the top and wrist cameras resolved from the scene.
 
     Args:
-        scene (InteractiveScene): Scene containing the ``top_camera``, ``left_wrist_camera``, and
-            ``right_wrist_camera`` sensors.
+        scene (InteractiveScene): Scene with top and wrist camera configurations.
 
     Returns:
         tuple: ``(top_viewport, left_wrist_viewport, right_wrist_viewport)`` viewport windows;
@@ -134,10 +133,11 @@ def setup_real_camera_viewports_from_scene(scene):
         print("[WARNING] No scene available for real camera viewports")
         return None, None, None
     
-    cameras = {}
-    cameras["top_camera"] = scene["top_camera"]
-    cameras["left_wrist_camera"] = scene["left_wrist_camera"]
-    cameras["right_wrist_camera"] = scene["right_wrist_camera"]
+    cameras = {
+        key: camera.prim_path.replace(scene.env_regex_ns, scene.env_prim_paths[0], 1)
+        for key in ("top_camera", "left_wrist_camera", "right_wrist_camera")
+        if (camera := getattr(scene.cfg, key, None)) is not None
+    }
     
     if not cameras:
         print("[WARNING] No cameras found in scene for real camera viewports")
@@ -150,7 +150,7 @@ def setup_real_camera_viewports_from_scene(scene):
     
     if "top_camera" in cameras:
         top_viewport = _setup_camera_viewport(
-            "/World/envs/env_0/TopCamera",
+            cameras["top_camera"],
             "Top Camera (Real)",
             (480, 360),
             position_type="top"
@@ -158,7 +158,7 @@ def setup_real_camera_viewports_from_scene(scene):
 
     if "left_wrist_camera" in cameras:
         left_wrist_viewport = _setup_camera_viewport(
-            "/World/envs/env_0/LeftArm/arm/link_6/wrist_camera",
+            cameras["left_wrist_camera"],
             "Left Wrist Camera (Real)",
             (480, 360),
             position_type="left_wrist"
@@ -166,7 +166,7 @@ def setup_real_camera_viewports_from_scene(scene):
 
     if "right_wrist_camera" in cameras:
         right_wrist_viewport = _setup_camera_viewport(
-            "/World/envs/env_0/RightArm/arm/link_6/wrist_camera",
+            cameras["right_wrist_camera"],
             "Right Wrist Camera (Real)",
             (480, 360),
             position_type="right_wrist"
