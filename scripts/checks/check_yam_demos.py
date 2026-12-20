@@ -87,11 +87,7 @@ if __name__ == "__main__":
     if args.write_golden:
         with patch.dict(os.environ, PYTHONPATH=str(CHECKS)):
             raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args))
-    if args.output_dir is not None:
-        args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
-        if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
-            parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
-        args.output_dir.mkdir(parents=True)
+    args.output_dir = check_common.create_output_dir(parser, args.output_dir)
     if args.demo is None:
         raise SystemExit(run_demos(args, flags))
 

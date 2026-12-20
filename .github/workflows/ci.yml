@@ -32,10 +32,26 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: ${{ env.PINNED_UV_VERSION }}
           enable-cache: false
+      - name: Prepare locked projects for offline command tests
+        shell: bash
+        run: |
+          reference=8f1e6d2d6d7bda829a343d7e8283f4ec3fe75be5
+          git cat-file -e "$reference^{commit}"
+          git cat-file -e 2daf695eba9ef1acfecf78ce163b55fe9bef2729^{commit}
+          checkout=$(mktemp -d "$RUNNER_TEMP/reference.XXXXXXXX")
+          git archive "$reference" | tar -x -C "$checkout"
+          for root in "$checkout" "$GITHUB_WORKSPACE"; do
+            (cd "$root" && uv sync --locked)
+            (cd "$root/packages/robot_control" && uv sync --locked)
+          done
       - run: uv run --locked python -m unittest discover -s tests
         env:
+          UV_OFFLINE: "1"
+          HF_HUB_OFFLINE: "1"
           OMNI_KIT_ACCEPT_EULA: ${{ vars.OMNI_KIT_ACCEPT_EULA }}

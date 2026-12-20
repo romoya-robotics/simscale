@@ -52,6 +52,11 @@ def rendered_frames():
 
 
 def measure_replay(replay, actions_rad_m: np.ndarray) -> np.ndarray:
+    import carb.settings
+
+    present = carb.settings.get_settings().get("/exts/omni.kit.renderer.core/present/enabled")
+    if present is not False:
+        raise check_common.CheckFailed(f"Expected synchronous camera delivery with the present thread off, found {present}")
     positions_rad_m = []
     create_env = replay.create_task_environment
 
@@ -168,11 +173,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.repeat:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
-    if args.output_dir is not None:
-        args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
-        if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
-            parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
-        args.output_dir.mkdir(parents=True)
+    args.output_dir = check_common.create_output_dir(parser, args.output_dir)
 
     script = check_common.REPO_ROOT / "scripts/replay_data.py"
     spec = importlib.util.spec_from_file_location("replay_data", script)

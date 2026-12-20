@@ -27,6 +27,11 @@ class _SimulationSession:
             kit_args = Namespace(**vars(args))
             if settings.camera_renderer != "isaac_rtx":
                 kit_args.enable_cameras = False
+            elif getattr(kit_args, "enable_cameras", False):
+                present = "--/exts/omni.kit.renderer.core/present/enabled"
+                options = getattr(kit_args, "kit_args", "")
+                if not any(arg.partition("=")[0] == present for arg in sys.argv + options.split()):
+                    kit_args.kit_args = f"{options} {present}=false".lstrip()
             startup.enter_context(launch_simulation(PhysxCfg(), kit_args))
             from simscale.rendering.runtime import prepare_newton_runtime
 

@@ -1,5 +1,6 @@
 import ast
 import unittest
+from copy import deepcopy
 from dataclasses import MISSING
 from pathlib import Path
 
@@ -126,9 +127,11 @@ class GripperTest(unittest.TestCase):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 get_robot(overrides={"gripper": override})
 
-    def test_out_of_range_integer_names_the_value(self):
+    def test_invalid_endpoints_name_the_value(self):
         with self.assertRaisesRegex(ValueError, str(10**309)):
             get_robot(overrides={"gripper": {"left_finger_closed_pos": 10**309}})
+        with self.assertRaisesRegex(ValueError, "nan"):
+            migrate_robot_config({"_resolved_config": {"robot": {"gripper": {"left_finger_open_pos": np.float64("nan")}}}})
 
     def test_float32_travel_must_be_finite_and_nonzero(self):
         for start, end in ((0.04, 0.0400000001), (0.0, 1e39), (-3e38, 3e38), (0, 3.40282355e38)):
@@ -166,8 +169,19 @@ class GripperTest(unittest.TestCase):
     def test_task_overrides_are_per_side(self):
         for value in (np.float16(-0.045), np.float32(-0.045), np.float64(-0.045),
                       np.longdouble(-0.045), np.int64(-1), np.uint64(1)):
-            spec = get_robot(overrides={"gripper": {"left_finger_open_pos": value}})
+            overrides = {"gripper": {"left_finger_open_pos": value}}
+            spec = get_robot(overrides=overrides)
             self.assertEqual(spec.finger_open("left"), float(value))
+            target = TaskCfg(get_robot())
+            target.from_dict(yaml.safe_load(yaml.safe_dump(TaskCfg(spec).to_dict())))
+            self.assertEqual(target._robot_spec.finger_open("left"), float(value))
+            sparse = {"_robot_spec": {"raw": overrides}, "_resolved_config": {"robot": deepcopy(overrides)}}
+            target = TaskCfg(get_robot())
+            target._resolved_config = {"robot": {"gripper": {"left_finger_open_pos": -0.03}}}
+            target.from_dict(migrate_robot_config(sparse))
+            self.assertEqual(target._resolved_config["robot"]["gripper"]["left_finger_open_pos"], float(value))
+            self.assertEqual(target._robot_spec.finger_open("left"), float(value))
+            self.assertIs(overrides["gripper"]["left_finger_open_pos"], value)
         spec = get_robot(overrides={"gripper": {
             "finger_friction": 0.5, "right_finger_open_pos": 0.05, "right_finger_closed_pos": 0.01,
         }})

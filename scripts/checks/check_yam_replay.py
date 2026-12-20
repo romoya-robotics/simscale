@@ -41,12 +41,8 @@ def checked_output(parser: argparse.ArgumentParser) -> Iterator[tuple[Path, chec
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     program = check_common.read_replay_program(PROGRAM, expected_width=14)
     with nullcontext() if args.output_dir else check_common.golden_files(write=False):
-        if args.output_dir is not None:
-            args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
-            if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
-                parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
-            args.output_dir.mkdir(parents=True)
-        else:
+        args.output_dir = check_common.create_output_dir(parser, args.output_dir)
+        if args.output_dir is None:
             assert_replay_recording(check_common.GOLDEN_DIR, program)
         exit_code = 1
         app = launch_app(args)

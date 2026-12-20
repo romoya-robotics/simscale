@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 from simscale.configs.loader import deep_merge
-from simscale.robot.manipulator import GripperSpec, Side
+from simscale.robot.manipulator import GripperSpec, Side, gripper_endpoint_m
 
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
 
@@ -31,20 +31,19 @@ def _read_robot_yaml(name: str) -> dict:
     return yaml.safe_load(Path(_ROBOT_CFG_DIR, f"{name}.yaml").read_text(encoding="utf-8"))
 
 
-def _normalize_gripper_positions(raw: dict) -> None:
+def normalize_gripper_positions(raw: dict | None) -> None:
     if isinstance(raw, dict) and isinstance(gripper := raw.get("gripper"), dict):
         for side in Side:
             for key in (f"{side.value}_finger_open_pos", f"{side.value}_finger_closed_pos"):
-                if type(value := gripper.get(key)) is int:
-                    try:
-                        gripper[key] = float(value)
-                    except OverflowError as error:
-                        raise ValueError(f"Invalid {key}: {value!r}") from error
+                if key in gripper:
+                    gripper[key] = gripper_endpoint_m(gripper[key])
 
 
 def migrate_robot_config(config: dict) -> dict:
     """Prepare a saved task for cfg.from_dict without restoring derived gripper records."""
     result = deepcopy(config)
+    if isinstance(resolved := result.get("_resolved_config"), dict):
+        normalize_gripper_positions(resolved.get("robot"))
     robot = result.get("_robot_spec")
     if isinstance(robot, dict):
         robot.pop("_grippers", None)
@@ -52,7 +51,7 @@ def migrate_robot_config(config: dict) -> dict:
         if isinstance(raw := robot.get("raw"), dict) and robot.get("name") == "yam" and sections <= raw.keys():
             robot["raw"] = RobotSpec("yam", raw).raw
         else:
-            _normalize_gripper_positions(raw)
+            normalize_gripper_positions(raw)
     return result
 
 
@@ -68,7 +67,7 @@ class RobotSpec:
         """
         self.name = name
         self.raw = deepcopy(data)
-        _normalize_gripper_positions(self.raw)
+        normalize_gripper_positions(self.raw)
         if (name == "yam" and isinstance(self.raw, dict) and {"arms", "fingers", "cameras"} <= self.raw.keys()
                 and isinstance(gripper := self.raw.get("gripper"), dict)
                 and not {"command_joint", "mirror_joints"}.intersection(gripper)):
