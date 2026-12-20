@@ -52,6 +52,11 @@ def rendered_frames():
 
 
 def measure_replay(replay, actions_rad_m: np.ndarray) -> np.ndarray:
+    import carb.settings
+
+    present = carb.settings.get_settings().get("/exts/omni.kit.renderer.core/present/enabled")
+    if present is not False:
+        raise check_common.CheckFailed(f"Expected synchronous camera delivery with the present thread off, found {present}")
     positions_rad_m = []
     create_env = replay.create_task_environment
 
