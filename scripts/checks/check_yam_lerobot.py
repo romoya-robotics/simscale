@@ -52,6 +52,11 @@ def rendered_frames():
 
 
 def measure_replay(replay, actions_rad_m: np.ndarray) -> np.ndarray:
+    import carb.settings
+
+    present = carb.settings.get_settings().get("/exts/omni.kit.renderer.core/present/enabled")
+    if present is not False:
+        raise check_common.CheckFailed(f"Expected synchronous camera delivery with the present thread off, found {present}")
     positions_rad_m = []
     create_env = replay.create_task_environment
 
@@ -195,6 +200,7 @@ if __name__ == "__main__":
                 "--assets_root_path", str(check_common.REPO_ROOT / "objects"), "--replay_mode", "action",
                 "--save_lerobot", "--enable_gripper_clamp", "--device", "cpu", "--seed", "0",
                 "--enable_cameras", "--camera_renderer", "isaac_rtx", "--camera_width", "64", "--camera_height", "48",
+                *check_common.golden_camera_args(),
                 "--discard_first_n_frames", "0", "--discard_last_n_frames", "0",
             ]
             with patch.object(sys, "argv", argv):

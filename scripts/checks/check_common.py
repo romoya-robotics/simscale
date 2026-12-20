@@ -314,7 +314,13 @@ def finish_outputs(names: Sequence[str], output: Path, args: argparse.Namespace)
     return 0
 
 
-def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace) -> int:
+def golden_camera_args() -> tuple[str, ...]:
+    if os.getenv("_SIMSCALE_GOLDEN_ROOT") == str(REPO_ROOT):
+        return ("--kit_args=--/exts/omni.kit.renderer.core/present/enabled=false",)
+    return ()
+
+
+def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace, *, helper: Path | None = None) -> int:
     with golden_files(write=True), tempfile.TemporaryDirectory() as temporary:
         assert_golden_code()
         root = Path(temporary)
@@ -327,10 +333,15 @@ def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace) 
         (root / script.parent).mkdir(exist_ok=True)
         for path in (script, script.with_name("check_common.py")):
             shutil.copyfile(REPO_ROOT / path, root / path)
+        if helper is not None:
+            (root / script.parent / helper.name).symlink_to(helper.resolve())
         paths = (".", "packages/simscale_teleop", "packages/joylo", os.getenv("PYTHONPATH"))
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, paths))
+        env["_SIMSCALE_GOLDEN_ROOT"] = str(root.resolve())
         output = root / "output"
         code = subprocess.run([sys.executable, str(script), *argv[1:], "--output-dir", str(output)],
-                              cwd=root, env=os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, paths))}).returncode
+                              cwd=root, env=env).returncode
         if code:
             return code
         assert_golden_code()

@@ -85,8 +85,8 @@ if __name__ == "__main__":
     if args.repeat:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     if args.write_golden:
-        with patch.dict(os.environ, PYTHONPATH=str(CHECKS)):
-            raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args))
+        with patch.dict(os.environ, PYTHONPATH=""):
+            raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args, helper=Path(lerobot.__file__)))
     args.output_dir = check_common.create_output_dir(parser, args.output_dir)
     if args.demo is None:
         raise SystemExit(run_demos(args, flags))
@@ -102,6 +102,7 @@ if __name__ == "__main__":
         "--output_root", str(export), "--assets_root_path", str(demo.source / "objects"),
         "--replay_mode", "action", "--save_lerobot", "--enable_gripper_clamp", "--device", "cpu", "--seed", "0",
         "--enable_cameras", "--camera_renderer", "isaac_rtx", "--camera_width", "64", "--camera_height", "48",
+        *check_common.golden_camera_args(),
         "--deterministic", "--discard_first_n_frames", "0", "--discard_last_n_frames", "0",
     ]
     spec = importlib.util.spec_from_file_location("replay_data", script)
