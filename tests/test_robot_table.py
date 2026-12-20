@@ -31,6 +31,14 @@ class RobotTableTest(unittest.TestCase):
             actual = right["arm_joints"][0], right["home_rad"][0], right["fingers"]
             self.assertEqual(actual, ("joint1", 0, ["lf", "rf"]))
 
+    def test_partial_rows_in_full_task(self):
+        patch = to_dict(get_robot())
+        patch["raw"]["manipulators"] = {"left_arm": {"articulation": "right_arm"}, "right_arm": {"articulation": "left_arm"}}
+        spec = get_robot()
+        update_class_from_dict({"_robot_spec": spec}, migrate_robot_config({"_robot_spec": patch}))
+        self.assertEqual(spec.arm_position("left"), (0.2525, -0.305, 0.76))
+        self.assertEqual(spec.arm_position("right"), (0.2525, 0.305, 0.76))
+
     def test_cache_only_patch(self):
         saved = {"_robot_spec": {"_camera_paths": {}, "manipulators": [], "typo": 1}}
         self.assertEqual(migrate_robot_config(saved), {"_robot_spec": {"typo": 1}})

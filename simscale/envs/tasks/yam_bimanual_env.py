@@ -481,7 +481,7 @@ class YamBimanualEnv(ManipulationEnv):
         """
         robot_spec = deepcopy(getattr(cfg, "_robot_spec", ROBOT))
         if hasattr(cfg, "_robot_spec"):
-            cfg.scene.sync_robot_paths(robot_spec)
+            cfg.scene.sync_arms_and_sensor_paths(robot_spec)
         self._gripper_specs = robot_spec.grippers_by_side()
 
         # This env records via a custom ManualControlRecorderManager (manual save/discard),

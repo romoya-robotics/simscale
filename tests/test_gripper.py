@@ -80,6 +80,15 @@ class GripperTest(unittest.TestCase):
             target.from_dict(config.to_dict())
             self.assertEqual(target._robot_spec.finger_closed("left"), -1.0)
 
+    def test_partial_gripper_in_full_task(self):
+        target = TaskCfg(get_robot(overrides={"gripper": {"right_finger_open_pos": -0.04, "command_joint": "jaw"}}))
+        patch = TaskCfg(get_robot()).to_dict()
+        patch["_robot_spec"]["raw"]["gripper"] = {"left_finger_open_pos": np.float64(-0.03)}
+        target.from_dict(migrate_robot_config(patch))
+        self.assertEqual(target._robot_spec.finger_open("left"), -0.03)
+        self.assertEqual(target._robot_spec.finger_open("right"), -0.04)
+        self.assertEqual(target._robot_spec.gripper_for(Side.LEFT).command_joint, "jaw")
+
     def test_partial_reload(self):
         target = get_robot()
         update_class_from_dict(target, {"raw": {"gripper": {"left_finger_open_pos": -0.03}}})

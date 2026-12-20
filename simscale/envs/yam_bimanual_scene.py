@@ -2,6 +2,7 @@
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import AssetBaseCfg
+from isaaclab.assets.articulation import ArticulationCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors.camera import CameraCfg
 from isaaclab.sim.schemas import UsdPhysicsRigidBodyCfg
@@ -15,12 +16,19 @@ from simscale.robot.yam import ROBOT, build_yam_articulation
 from simscale.utils.perception import intrinsics_to_matrix
 
 
-def _arm_roots(spec) -> dict[str, str]:
+def _arm_configs(spec) -> dict[str, ArticulationCfg]:
     roots = {name: spec.arm_prim_root(name) for name in spec.arm_names}
     sides = {arm.name: arm.side.value for arm in spec.manipulators}
     if sides != {"left_arm": "left", "right_arm": "right"} or len(set(roots.values())) != 2:
         raise ValueError(f"Invalid YAM arm sides or duplicate roots: {sides=}, {roots=}")
-    return roots
+    configs = {}
+    for name, side in sides.items():
+        arm = build_yam_articulation(spec, side=side)
+        arm.prim_path = f"{{ENV_REGEX_NS}}/{roots[name]}"
+        arm.init_state.pos = spec.arm_position(side)
+        arm.init_state.rot = spec.arm_quaternion(side)
+        configs[name] = arm
+    return configs
 
 
 @configclass
@@ -70,10 +78,16 @@ class YamBimanualSceneCfg(InteractiveSceneCfg):
         """
         self.build_from_spec(ROBOT)
 
-    def sync_robot_paths(self, spec) -> None:
-        """Apply restored robot paths to the arms and enabled sensors before scene creation."""
-        for name, root in _arm_roots(spec).items():
-            getattr(self, name).prim_path = f"{{ENV_REGEX_NS}}/{root}"
+    def sync_arms_and_sensor_paths(self, spec) -> None:
+        """Restore arm poses, controller gains and sensor paths without replacing task settings."""
+        for name, source in _arm_configs(spec).items():
+            arm = getattr(self, name)
+            arm.prim_path = source.prim_path
+            arm.init_state.pos = source.init_state.pos
+            arm.init_state.rot = source.init_state.rot
+            for group, actuator in source.actuators.items():
+                arm.actuators[group].stiffness = actuator.stiffness
+                arm.actuators[group].damping = actuator.damping
         for sensors in spec.contact_sensor_topology().values():
             for name, subpath in sensors:
                 if (sensor := getattr(self, name, None)) is not None:
@@ -95,13 +109,8 @@ class YamBimanualSceneCfg(InteractiveSceneCfg):
             renderer_cfg: Renderer configuration shared by the camera views.
                 Each sensor receives its own copy. Defaults to the session settings.
         """
-        roots = _arm_roots(spec)
-        for arm in spec.manipulators:
-            side = arm.side.value
-            arm_cfg = build_yam_articulation(spec, side=side)
-            arm_cfg.init_state.pos = spec.arm_position(side)
-            arm_cfg.init_state.rot = spec.arm_quaternion(side)
-            setattr(self, arm.name, arm_cfg.replace(prim_path=f"{{ENV_REGEX_NS}}/{roots[arm.name]}"))
+        for name, arm in _arm_configs(spec).items():
+            setattr(self, name, arm)
 
         print(f"[INFO] Left arm: pos={spec.arm_position('left')}, quat={spec.arm_quaternion('left')}")
         print(f"[INFO] Right arm: pos={spec.arm_position('right')}, quat={spec.arm_quaternion('right')}")

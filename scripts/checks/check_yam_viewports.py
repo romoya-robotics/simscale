@@ -118,11 +118,15 @@ def check_arm_routing() -> None:
         cfg.scene.build_from_spec(RobotSpec("yam", data))
 
 
-def check_restored_paths(robot, roots) -> None:
+def check_restored_paths(robot, roots, *, swapped=False) -> None:
+    arms = {side: {"controller": {"joint1": {"stiffness": k, "damping": d}}}
+            for side, k, d in (("left", 60.0, 7.0), ("right", 80.0, 9.0))}
+    arms["left"]["quaternion"] = [0.0, 0.0, 0.0, 1.0]
     cfg = make_task_env(PutPotOnCooktopManagerEnvCfg, lambda cfg, **kw: cfg, env_name="PutPotOnCooktop-v0",
                         assets_instance_paths=pot_assets(), mode="replay", device="cpu", seed=0,
                         init_joint_pos_randomization=0.0, disable_default_recorder=True,
-                        enable_camera_rendering=True, observation_modalities=["rgb"], camera_width=64, camera_height=48)
+                        enable_camera_rendering=True, observation_modalities=["rgb"], camera_width=64, camera_height=48,
+                        config_overrides={"robot": {"arms": arms}})
     cfg.from_dict(migrate_robot_config({"_robot_spec": {"raw": robot}}))
     with closing(PutPotOnCooktopManager(cfg)) as env:
         env.reset(seed=0)
@@ -137,8 +141,16 @@ def check_restored_paths(robot, roots) -> None:
             if camera._render_data.render_product.path not in rendered or camera.frame.torch.item() <= frame:
                 raise check_common.CheckFailed(f"Restored camera did not render: {camera.cfg.prim_path}")
             np.testing.assert_equal(camera.data.output["rgb"].torch.shape[1:3], (48, 64))
-        for side, root in zip(("left", "right"), roots, strict=True):
-            paths = {f"{side}_arm": root, f"{side}_wrist_camera": f"{root}/arm/link_6/wrist_camera",
+        sides = ("right", "left") if swapped else ("left", "right")
+        physical = (("left", 0.305, 60.0, 7.0, (0, 0, 1, 0)), ("right", -0.305, 80.0, 9.0, (0, 0, 0, 1)))
+        for side, root, (mount, y_m, stiffness, damping, rotation) in zip(sides, roots, physical, strict=True):
+            arm = env.scene[f"{side}_arm"]
+            np.testing.assert_array_equal(arm.data.root_link_pose_w.torch[0, :3].tolist(), np.float32([0.2525, y_m, 0.76]))
+            np.testing.assert_equal(tuple(arm.cfg.init_state.rot), rotation)
+            drive = arm.actuators["yam_joints"]
+            np.testing.assert_equal(drive.stiffness[0, 0].item(), stiffness)
+            np.testing.assert_equal(drive.damping[0, 0].item(), damping)
+            paths = {f"{side}_arm": root, f"{mount}_wrist_camera": f"{root}/arm/link_6/wrist_camera",
                      f"{side}_arm_lf_contact": f"{root}/arm/left_finger", f"{side}_arm_rf_contact": f"{root}/arm/right_finger"}
             for name, expected in paths.items():
                 actual = env.scene[name].cfg.prim_path.replace(env.scene.env_regex_ns, SCENE, 1)
@@ -263,6 +275,8 @@ if __name__ == "__main__":
         robot = {"arms": {"left": {"prim_root": "West"}, "right": {"prim_root": "East"}}}
         roots = (f"{SCENE}/West", f"{SCENE}/East")
         check_restored_paths(robot, roots)
+        rows = {"left_arm": {"articulation": "right_arm"}, "right_arm": {"articulation": "left_arm"}}
+        check_restored_paths({**robot, "manipulators": rows}, roots, swapped=True)
         check_viewports()
         with tempfile.TemporaryDirectory() as temporary:
             output = args.output_dir or Path(temporary)
