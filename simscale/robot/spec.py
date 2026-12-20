@@ -13,6 +13,7 @@ Use :func:`get_robot` to obtain the spec for a named robot, e.g. ``get_robot("ya
 import os
 import math
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -48,14 +49,47 @@ def _lookup(field: str, table: dict, key: str):
     return table[key]
 
 
-class RobotSpec:
-    """Structured, read-only view over a robot's ``configs/robot/<name>.yaml``.
+def _normalize_camera_mounts(raw: dict) -> None:
+    cameras = raw.get("cameras", {})
+    if not isinstance(cameras, dict):
+        raise ValueError(f"Invalid cameras: {cameras!r}")
+    for name, camera in cameras.items():
+        if name == "intrinsic_resolution" or not isinstance(camera, dict):
+            continue
+        mount = camera.get("prim_path")
+        if isinstance(mount, dict):
+            if mount.keys() != {"arm", "path"}:
+                raise ValueError(f"Invalid camera prim_path for {name}: {mount!r}")
+            arm = validated_name("camera arm", mount["arm"])
+            if "}" in arm:
+                raise ValueError(f"Invalid camera arm: {arm!r}")
+            path = validated_name("camera path", mount["path"])
+            camera["prim_path"] = f"{{ARM:{arm}}}/{path}"
 
-    Property accessors return the parsed sub-dicts as-is; the typed accessors below them
-    return calibrated values in the shapes the rest of the codebase expects (tuples for
-    poses, floats for joint positions). ``raw`` is the full parsed document — an escape
-    hatch for fields that do not yet have a dedicated accessor.
-    """
+
+def migrate_robot_config(config: dict) -> dict:
+    """Copy a saved task or patch for Isaac Lab's from_dict, dropping derived robot fields."""
+    result = deepcopy(config)
+    robot = result.get("_robot_spec")
+    if isinstance(robot, dict) and isinstance(robot.get("raw"), dict):
+        for key in ("_grippers", "articulations", "_arm_keys", "_camera_paths", "manipulators", "_by_side", "_by_name"):
+            robot.pop(key, None)
+        _normalize_camera_mounts(robot["raw"])
+    return result
+
+
+@dataclass(frozen=True)
+class _RobotTable:
+    articulations: dict[str, ArticulationSpec]
+    arm_keys: dict[str, str]
+    camera_paths: dict[str, str]
+    manipulators: tuple[Manipulator, ...]
+    by_side: dict[Side, Manipulator]
+    by_name: dict[str, Manipulator]
+
+
+class RobotSpec:
+    """Robot YAML settings with gripper calibration validated at construction and on access."""
 
     def __init__(self, name: str, data: dict):
         """Wrap a parsed robot-calibration document.
@@ -65,8 +99,12 @@ class RobotSpec:
             data (dict): The parsed ``configs/robot/<name>.yaml`` document.
         """
         self.name = name
-        self.raw = data
-        _mapping("robot", data)
+        self.raw = deepcopy(_mapping("robot", data))
+        _normalize_camera_mounts(self.raw)
+        self._parse()
+
+    def _parse(self) -> _RobotTable:
+        data = _mapping("robot", self.raw)
         gripper = data.get("gripper")
         if not isinstance(gripper, dict):
             raise ValueError(f"Expected a gripper mapping, got {gripper!r}")
@@ -85,7 +123,7 @@ class RobotSpec:
         usd_dir = validated_name("usd_dir", data.get("usd_dir"))
         validated_name("attach_link", gripper.get("attach_link"))
         _mapping("gripper model", _mapping("models", gripper.get("models"))[self.gripper_model])
-        self.articulations = {}
+        articulations = {}
         for arm in _mapping("arms", data.get("arms")).values():
             if unknown := _mapping("arm", arm).keys() - {"name", "prim_root", "position", "quaternion", "controller"}:
                 raise ValueError(f"Unknown arm fields: {unknown!r}")
@@ -93,18 +131,18 @@ class RobotSpec:
                 arm.get("name"), arm.get("prim_root"), f"{usd_dir}/{self.gripper_usd_file}",
                 _sequence("position", arm.get("position")), _sequence("quaternion", arm.get("quaternion")),
             )
-            if articulation.name in self.articulations:
+            if articulation.name in articulations:
                 raise ValueError(f"Repeated articulation: {articulation.name!r}")
-            self.articulations[articulation.name] = articulation
-        self._arm_keys = {arm["name"]: key for key, arm in self.arms.items()}
-        self._camera_paths = {k: _mapping("camera", self.cameras[k]).get("prim_path") for k in self.camera_names}
-        for name, mount in self._camera_paths.items():
-            if isinstance(mount, dict) and mount.keys() == {"arm", "path"}:
-                arm = _lookup("camera arm", self.arms, mount["arm"])
-                path = validated_name("camera path", mount["path"])
-                self._camera_paths[name] = f"{{ENV_REGEX_NS}}/{arm['prim_root']}/{path}"
-            elif not isinstance(mount, str) or not mount.strip():
+            articulations[articulation.name] = articulation
+        arm_keys = {arm["name"]: key for key, arm in self.arms.items()}
+        camera_paths = {k: _mapping("camera", self.cameras[k]).get("prim_path") for k in self.camera_names}
+        for name, mount in camera_paths.items():
+            if not isinstance(mount, str) or not mount.strip():
                 raise ValueError(f"Invalid camera prim_path for {name}: {mount!r}")
+            if mount.startswith("{ARM:"):
+                key, _, path = mount.removeprefix("{ARM:").partition("}/")
+                arm = _lookup("camera arm", self.arms, key)
+                camera_paths[name] = f"{{ENV_REGEX_NS}}/{arm['prim_root']}/{validated_name('camera path', path)}"
 
         fingers = _mapping("fingers", data.get("fingers"))
         overrides = self.gripper_model_config.get("finger_keypoints", {})
@@ -118,18 +156,20 @@ class RobotSpec:
             ))
 
         rows = _mapping("manipulators", data.get("manipulators"))
-        self.manipulators = tuple(self._parse_arm(key, _mapping(key, row), pads, grippers) for key, row in rows.items())
-        self._by_side = {m.side.value: m for m in self.manipulators}
-        self._by_name = {m.name: m for m in self.manipulators}
-        if len(self._by_side) != len(rows):
-            raise ValueError(f"Repeated manipulator side: {[m.side for m in self.manipulators]}")
+        manipulators = tuple(
+            self._parse_arm(key, _mapping(key, row), pads, grippers, articulations) for key, row in rows.items()
+        )
+        by_side = {m.side: m for m in manipulators}
+        if len(by_side) != len(rows):
+            raise ValueError(f"Repeated manipulator side: {[m.side for m in manipulators]}")
+        return _RobotTable(articulations, arm_keys, camera_paths, manipulators, by_side, {m.name: m for m in manipulators})
 
-    def _parse_arm(self, name: str, row: dict, pads: dict, grippers: dict) -> Manipulator:
+    def _parse_arm(self, name: str, row: dict, pads: dict, grippers: dict, articulations: dict) -> Manipulator:
         if unknown := row.keys() - (Manipulator.__dataclass_fields__.keys() - {"name"}):
             raise ValueError(f"Unknown manipulator fields: {unknown!r}")
         if row.get("side") not in Side:
             raise ValueError(f"Invalid side: {row.get('side')!r}")
-        _lookup("articulation", self.articulations, row.get("articulation"))
+        _lookup("articulation", articulations, row.get("articulation"))
         attachment = row.get("attach_body")
         attach_body = self.attach_link_name if attachment == "gripper.attach_link" else attachment
         return Manipulator(
@@ -139,11 +179,22 @@ class RobotSpec:
             _sequence("home_rad", row.get("home_rad")),
         )
 
+    @property
+    def articulations(self) -> dict[str, ArticulationSpec]:
+        return self._parse().articulations
+
+    @property
+    def manipulators(self) -> tuple[Manipulator, ...]:
+        return self._parse().manipulators
+
     def manipulator_for(self, side: Side) -> Manipulator:
-        return self._by_side[side.value]
+        return self._parse().by_side[side]
 
     def manipulator_named(self, name: str) -> Manipulator:
-        return self._by_name[name]
+        return self._parse().by_name[name]
+
+    def grippers_by_side(self) -> dict[Side, GripperSpec]:
+        return {arm.side: arm.gripper for arm in self.manipulators}
 
     def gripper_for(self, side: Side) -> GripperSpec:
         return self.manipulator_for(side).gripper
@@ -259,7 +310,7 @@ class RobotSpec:
         Returns:
             list[str]: One name per manipulator.
         """
-        return list(self._by_name)
+        return list(self._parse().by_name)
 
     def arm_position(self, side: str) -> tuple:
         """World base position of one arm.
@@ -270,7 +321,8 @@ class RobotSpec:
         Returns:
             tuple[float, float, float]: ``(x, y, z)`` in meters, world frame.
         """
-        return self.articulations[self.manipulator_for(Side(side)).articulation].position_m
+        table = self._parse()
+        return table.articulations[table.by_side[Side(side)].articulation].position_m
 
     def arm_quaternion(self, side: str) -> tuple:
         """World base orientation of one arm.
@@ -281,7 +333,8 @@ class RobotSpec:
         Returns:
             tuple[float, float, float, float]: Quaternion ``(x, y, z, w)``.
         """
-        w, x, y, z = self.articulations[self.manipulator_for(Side(side)).articulation].quaternion_wxyz
+        table = self._parse()
+        w, x, y, z = table.articulations[table.by_side[Side(side)].articulation].quaternion_wxyz
         return x, y, z, w
 
     def arm_prim_root(self, arm_name: str) -> str:
@@ -294,7 +347,8 @@ class RobotSpec:
             str: The prim under ``{ENV}/`` for that arm (e.g. ``"LeftArm"``), as placed
                 by :class:`~simscale.envs.yam_bimanual_scene.YamBimanualSceneCfg`.
         """
-        return self.articulations[self._by_name[arm_name].articulation].prim_root
+        table = self._parse()
+        return table.articulations[table.by_name[arm_name].articulation].prim_root
 
     # ---- cameras -------------------------------------------------------
     @property
@@ -325,7 +379,7 @@ class RobotSpec:
         Returns:
             str: Its prim path; the parent prim decides world-fixed vs arm-mounted.
         """
-        return self._camera_paths[name]
+        return self._parse().camera_paths[name]
 
     def camera_lerobot_key(self, name: str) -> str:
         """LeRobot dataset RGB key for a camera (``observation.images.<key>``).
@@ -408,12 +462,13 @@ class RobotSpec:
                 ``keypoints`` the ``[tip, base1, base2]`` pad points (3-lists) in the
                 finger-link frame.
         """
-        if len({frozenset(m.fingers) for m in self.manipulators}) != 1:
-            raise ValueError(f"Expected shared fingers, got {[m.fingers for m in self.manipulators]!r}")
+        arms = self.manipulators
+        if len({frozenset(m.fingers) for m in arms}) != 1:
+            raise ValueError(f"Expected shared fingers, got {[m.fingers for m in arms]!r}")
         return {
             f.key: {"path": f.path, "link": f.link, "sensor_path": f.path,
                     "keypoints": [list(point) for point in f.keypoints_m]}
-            for f in self.manipulators[0].fingers
+            for f in arms[0].fingers
         }
 
     @property
@@ -453,12 +508,13 @@ class RobotSpec:
                 is :meth:`contact_sensor_name` and ``prim_subpath`` is
                 ``"<prim_root>/<finger_path>"`` (e.g. ``"LeftArm/arm/left_finger"``).
         """
+        table = self._parse()
         return {
-            arm_name: [
-                (self.contact_sensor_name(arm_name, f.key), f"{self.arm_prim_root(arm_name)}/{f.path}")
-                for f in self._by_name[arm_name].fingers
+            arm.name: [
+                (self.contact_sensor_name(arm.name, f.key), f"{table.articulations[arm.articulation].prim_root}/{f.path}")
+                for f in arm.fingers
             ]
-            for arm_name in self.arm_names
+            for arm in table.manipulators
         }
 
     # ---- grasp detection -----------------------------------------------
@@ -516,7 +572,8 @@ class RobotSpec:
             raise ValueError(f"Controller side must be 'left' or 'right', got {side!r}")
         gains = deepcopy(self.controller)
         if side is not None:
-            side = self._arm_keys[self.manipulator_for(Side(side)).articulation]
+            table = self._parse()
+            side = table.arm_keys[table.by_side[Side(side)].articulation]
             override = self.arms[side].get("controller", {})
             if override is None:
                 override = {}

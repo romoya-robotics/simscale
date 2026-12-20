@@ -1,19 +1,67 @@
 import ast
 import unittest
+from dataclasses import MISSING
 from pathlib import Path
 
 import numpy as np
 import torch
-from isaaclab.utils.dict import to_dict
+import yaml
+from isaaclab.utils import configclass
+from isaaclab.utils.dict import update_class_from_dict
 
 from simscale.robot.manipulator import GripperSpec, Side
-from simscale.robot.spec import get_robot
+from simscale.robot.spec import RobotSpec, get_robot, migrate_robot_config
+
+
+@configclass
+class TaskCfg:
+    _robot_spec: RobotSpec = MISSING
 
 
 class GripperTest(unittest.TestCase):
-    def test_robot_spec_config_export(self):
-        config = to_dict({"_robot_spec": get_robot()})
-        self.assertEqual(config["_robot_spec"]["name"], "yam")
+    def test_robot_spec_config_reload(self):
+        source = get_robot(overrides={"gripper": {"left_finger_open_pos": -0.03}})
+        config = TaskCfg(source).to_dict()
+        raw = yaml.safe_load(yaml.safe_dump(source.raw))
+        self.assertEqual(config["_robot_spec"], {"name": "yam", "raw": raw})
+        target = TaskCfg(get_robot())
+        target.from_dict(config)
+        self.assertEqual(target._robot_spec.finger_open("left"), -0.03)
+        self.assertEqual(target._robot_spec.finger_open("right"), -0.0475)
+
+    def test_saved_gripper_cache(self):
+        target = TaskCfg(get_robot())
+        robot = {"raw": {"gripper": {"left_finger_open_pos": -0.03}}, "_grippers": {"left": {"open_m": -0.04}}}
+        saved = {"_robot_spec": robot}
+        target.from_dict(migrate_robot_config(saved))
+        self.assertEqual(target._robot_spec.finger_open("left"), -0.03)
+        self.assertIn("_grippers", robot)
+        robot["_griper"] = {}
+        with self.assertRaisesRegex(KeyError, "_griper"):
+            target.from_dict(migrate_robot_config(saved))
+
+    def test_invalid_robot_mapping(self):
+        for value in (None, []):
+            with self.assertRaisesRegex(ValueError, "robot mapping"):
+                RobotSpec("yam", value)
+            target = TaskCfg(get_robot())
+            target.from_dict({"_robot_spec": {"raw": value}})
+            with self.assertRaisesRegex(ValueError, "robot mapping"):
+                target._robot_spec.finger_open("left")
+
+    def test_partial_reload(self):
+        target = get_robot()
+        update_class_from_dict(target, {"raw": {"gripper": {"left_finger_open_pos": -0.03}}})
+        self.assertEqual(target.finger_open("left"), -0.03)
+
+    def test_reload_swaps_endpoints(self):
+        target = get_robot()
+        swap = {"left_finger_open_pos": 0.0, "left_finger_closed_pos": -0.0475}
+        update_class_from_dict(target, {"raw": {"gripper": swap}})
+        self.assertTrue(target.gripper_for(Side.LEFT).closes(0.0, -0.01, 0.0))
+        update_class_from_dict(target, {"raw": {"gripper": {"left_finger_open_pos": -0.0475}}})
+        with self.assertRaisesRegex(ValueError, "travel"):
+            target.gripper_for(Side.LEFT)
 
     def test_direction_comparisons(self):
         envs = Path(__file__).resolve().parents[1] / "simscale/envs"

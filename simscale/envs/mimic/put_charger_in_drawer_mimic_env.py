@@ -476,13 +476,13 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         left_gripper_index = YamActionLayout.LEFT_GRIPPER
         left_gripper_command = self.action_manager.action[:, left_gripper_index]
         prev_left_gripper_command = self.action_manager.prev_action[:, left_gripper_index]
-        left_gripper_opening_command = self.robot.spec.gripper_for(Side.LEFT).opened_by(
+        left_gripper_opening_command = self._gripper_specs[Side.LEFT].opened_by(
             prev_left_gripper_command, left_gripper_command, self._left_gripper_release_delta_m
         )
         right_gripper_index = YamActionLayout.RIGHT_GRIPPER
         right_gripper_command = self.action_manager.action[:, right_gripper_index]
         prev_right_gripper_command = self.action_manager.prev_action[:, right_gripper_index]
-        right_gripper_opening_command = self.robot.spec.gripper_for(Side.RIGHT).opened_by(
+        right_gripper_opening_command = self._gripper_specs[Side.RIGHT].opened_by(
             prev_right_gripper_command, right_gripper_command, self._right_gripper_release_delta_m
         )
 

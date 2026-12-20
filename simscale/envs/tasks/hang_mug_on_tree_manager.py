@@ -136,7 +136,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
             num_envs, dtype=torch.bool, device=self.device
         )
         self._prev_left_gripper_command = torch.full(
-            (num_envs,), self.robot.spec.finger_open("left"), dtype=torch.float32, device=self.device
+            (num_envs,), self._gripper_specs[Side.LEFT].open_m, dtype=torch.float32, device=self.device
         )
 
         print(f"[INFO] HangMugOnTree Manager Environment initialized")
@@ -166,7 +166,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         self._stage3_anchor_mug_pos[env_ids] = 0.0
         self._right_grasp_seen_for_handover[env_ids] = False
         self._left_assist_released_for_handover[env_ids] = False
-        self._prev_left_gripper_command[env_ids] = self.robot.spec.finger_open("left")
+        self._prev_left_gripper_command[env_ids] = self._gripper_specs[Side.LEFT].open_m
         for assist in self.grasp_assists.values():
             assist.reset(env_ids)
 
@@ -187,7 +187,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
             action_tensor = torch.as_tensor(actions, dtype=torch.float32, device=self.device)
 
         left_command = action_tensor[:, YamActionLayout.LEFT_GRIPPER]
-        opening_command = self.robot.spec.gripper_for(Side.LEFT).opens(
+        opening_command = self._gripper_specs[Side.LEFT].opens(
             self._prev_left_gripper_command, left_command, 1.0e-6
         )
         release_now = (

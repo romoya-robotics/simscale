@@ -1,13 +1,41 @@
 import unittest
 
 import numpy as np
+from isaaclab.utils.dict import to_dict, update_class_from_dict
 
 from simscale.robot.manipulator import GripperSpec, Side
 from simscale.robot.robot import Finger, Gripper
-from simscale.robot.spec import get_robot
+from simscale.robot.spec import get_robot, migrate_robot_config
 
 
 class RobotTableTest(unittest.TestCase):
+    def test_reloaded_arm_and_camera(self):
+        spec = get_robot()
+        arm = {"prim_root": "West", "position": [0.27, 0.31, 0.76]}
+        update_class_from_dict(spec, {"raw": {"arms": {"left": arm}}})
+        self.assertEqual(spec.arm_position("left"), (0.27, 0.31, 0.76))
+        self.assertEqual(spec.arm_prim_root("left_arm"), "West")
+        self.assertEqual(spec.camera_prim_path("left_wrist"), "{ENV_REGEX_NS}/West/arm/link_6/wrist_camera")
+
+    def test_restore_wrist_paths(self):
+        spec = get_robot()
+        original = to_dict(spec)
+        for path in ("{ENV_REGEX_NS}/LeftArm/arm/link_6/wrist_camera", "{ENV_REGEX_NS}/CustomCamera"):
+            update_class_from_dict(spec, {"raw": {"cameras": {"left_wrist": {"prim_path": path}}}})
+            self.assertEqual(spec.camera_prim_path("left_wrist"), path)
+        update_class_from_dict(spec, original)
+        update_class_from_dict(spec, {"raw": {"arms": {"left": {"prim_root": "West"}}}})
+        self.assertEqual(spec.camera_prim_path("left_wrist"), "{ENV_REGEX_NS}/West/arm/link_6/wrist_camera")
+
+    def test_saved_manipulator_cache(self):
+        mount = {"arm": "left", "path": "arm/link_6/lens"}
+        raw = {"cameras": {"left_wrist": {"prim_path": mount}}, "arms": {"left": {"prim_root": "West"}}}
+        saved = {"_robot_spec": {"raw": raw, "_camera_paths": {"left_wrist": "stale"}, "manipulators": []}}
+        spec = get_robot()
+        update_class_from_dict({"_robot_spec": spec}, migrate_robot_config(saved))
+        self.assertEqual(spec.camera_prim_path("left_wrist"), "{ENV_REGEX_NS}/West/arm/link_6/lens")
+        self.assertEqual(raw["cameras"]["left_wrist"]["prim_path"], mount)
+
     def test_yam(self):
         spec = get_robot()
         self.assertEqual([m.side for m in spec.manipulators], [Side.LEFT, Side.RIGHT])

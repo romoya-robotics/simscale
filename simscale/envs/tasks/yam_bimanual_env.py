@@ -242,14 +242,7 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
     cfg._object_names = list((cfg_yaml.get('objects') or {}).keys())
     _apply_resolved_config(cfg, cfg_yaml)
 
-    # Resolve the task's robot/gripper selector once, then use the same spec for
-    # contact-sensor geometry, scene construction, and the runtime robot model.
-    robot_overrides = cfg_yaml.get('robot')
-    robot_spec = (
-        get_robot(ROBOT.name, overrides=robot_overrides)
-        if robot_overrides
-        else ROBOT
-    )
+    robot_spec = get_robot(ROBOT.name, overrides=cfg_yaml.get("robot"))
     cfg._robot_spec = robot_spec
     print(f"[INFO] Creating {env_name} in {mode} mode with {robot_spec.name} ({robot_spec.gripper_model} gripper)")
 
@@ -485,6 +478,9 @@ class YamBimanualEnv(ManipulationEnv):
             **kwargs: Additional keyword arguments forwarded to the parent and used
                 for optional features (enable_gripper_grasp_clamp, etc.).
         """
+        robot_spec = deepcopy(getattr(cfg, "_robot_spec", ROBOT))
+        self._gripper_specs = robot_spec.grippers_by_side()
+
         # This env records via a custom ManualControlRecorderManager (manual save/discard),
         # so the cfg.recorders is withheld during super().__init__ (which would build its own
         # recorder) and the custom manager is attached just below.
@@ -510,8 +506,7 @@ class YamBimanualEnv(ManipulationEnv):
         # are a robot property (configs/robot/yam.yaml grasp:); the default grasp target is the
         # object the arms grasp (set on cfg._grasp_target in make_task_env, else "obj_0").
         grasp_target = getattr(self.cfg, "_grasp_target", "obj_0")
-        self.robot = YamRobot(self.scene, grasp_target=grasp_target,
-                              spec=getattr(self.cfg, "_robot_spec", ROBOT))
+        self.robot = YamRobot(self.scene, grasp_target=grasp_target, spec=robot_spec)
 
         # Teleoperation-only grasp-preview overlay: a red/green inter-finger beam showing
         # whether closing each gripper would grasp an object. Always on during teleop
@@ -608,8 +603,8 @@ class YamBimanualEnv(ManipulationEnv):
 
             left_grasping, right_grasping = self.robot.is_grasping()
 
-            left = self.robot.spec.gripper_for(Side.LEFT)
-            right = self.robot.spec.gripper_for(Side.RIGHT)
+            left = self._gripper_specs[Side.LEFT]
+            right = self._gripper_specs[Side.RIGHT]
             left_limit = left.grasp_limit_m(left_actual, self.gripper_grasp_clamp_extra)
             right_limit = right.grasp_limit_m(right_actual, self.gripper_grasp_clamp_extra)
             left_command = actions[:, left_gripper_idx:left_gripper_idx + 1]
