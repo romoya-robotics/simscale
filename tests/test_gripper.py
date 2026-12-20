@@ -19,6 +19,22 @@ class TaskCfg:
 
 
 class GripperTest(unittest.TestCase):
+    def test_legacy_yam_document(self):
+        raw = get_robot(overrides={"gripper": {"left_finger_open_pos": -0.03}}).raw
+        raw.pop("manipulators", None)
+        raw.pop("usd_dir", None)
+        for arm in raw["arms"].values():
+            arm.pop("name", None)
+        raw["cameras"]["left_wrist"]["prim_path"] = "{ENV_REGEX_NS}/Custom"
+        del raw["gripper"]["command_joint"]
+        with self.assertRaisesRegex(ValueError, "joint"):
+            RobotSpec("yam", raw)
+        del raw["gripper"]["mirror_joints"]
+        spec = RobotSpec("yam", raw)
+        self.assertEqual(spec.gripper_for(Side.LEFT), GripperSpec("left_finger", ("right_finger",), -0.03, 0.0))
+        self.assertEqual(spec.camera_prim_path("left_wrist"), "{ENV_REGEX_NS}/Custom")
+        self.assertNotIn("command_joint", raw["gripper"])
+
     def test_robot_spec_config_reload(self):
         source = get_robot(overrides={"gripper": {"left_finger_open_pos": -0.03}})
         config = TaskCfg(source).to_dict()
@@ -31,6 +47,8 @@ class GripperTest(unittest.TestCase):
 
     def test_saved_gripper_cache(self):
         target = TaskCfg(get_robot())
+        target.from_dict(migrate_robot_config({"_robot_spec": {"_grippers": {}}}))
+        self.assertEqual(target._robot_spec.finger_open("left"), -0.0475)
         robot = {"raw": {"gripper": {"left_finger_open_pos": -0.03}}, "_grippers": {"left": {"open_m": -0.04}}}
         saved = {"_robot_spec": robot}
         target.from_dict(migrate_robot_config(saved))
@@ -48,6 +66,15 @@ class GripperTest(unittest.TestCase):
             target.from_dict({"_robot_spec": {"raw": value}})
             with self.assertRaisesRegex(ValueError, "robot mapping"):
                 target._robot_spec.finger_open("left")
+
+    def test_integer_endpoint_reload(self):
+        for source in (get_robot(), get_robot(overrides={"gripper": {"left_finger_closed_pos": 0}})):
+            saved = {"_robot_spec": {"raw": {"gripper": {"left_finger_closed_pos": -1}}}}
+            config = TaskCfg(source)
+            config.from_dict(migrate_robot_config(saved))
+            target = TaskCfg(get_robot())
+            target.from_dict(config.to_dict())
+            self.assertEqual(target._robot_spec.finger_closed("left"), -1.0)
 
     def test_partial_reload(self):
         target = get_robot()

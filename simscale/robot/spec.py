@@ -27,12 +27,30 @@ _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs",
 _CONTACT_SENSOR_SUFFIX = "_contact"
 
 
+def _read_robot_yaml(name: str) -> dict:
+    with open(os.path.join(_ROBOT_CFG_DIR, f"{name}.yaml")) as file:
+        return yaml.safe_load(file)
+
+
+def _normalize_gripper_positions(raw: dict) -> None:
+    if isinstance(raw, dict) and isinstance(gripper := raw.get("gripper"), dict):
+        for side in Side:
+            for end in ("open", "closed"):
+                key = f"{side.value}_finger_{end}_pos"
+                if type(value := gripper.get(key)) is int:
+                    try:
+                        gripper[key] = float(value)
+                    except OverflowError as error:
+                        raise ValueError(f"Invalid {key}: {value!r}") from error
+
+
 def migrate_robot_config(config: dict) -> dict:
     """Prepare a saved task for cfg.from_dict without restoring derived gripper records."""
     result = deepcopy(config)
     robot = result.get("_robot_spec")
-    if isinstance(robot, dict) and "raw" in robot:
+    if isinstance(robot, dict):
         robot.pop("_grippers", None)
+        _normalize_gripper_positions(robot.get("raw"))
     return result
 
 
@@ -47,7 +65,14 @@ class RobotSpec:
             data (dict): The parsed ``configs/robot/<name>.yaml`` document.
         """
         self.name = name
-        self.raw = data
+        self.raw = deepcopy(data)
+        _normalize_gripper_positions(self.raw)
+        if (name == "yam" and isinstance(self.raw, dict) and {"arms", "fingers", "cameras"} <= self.raw.keys()
+                and isinstance(gripper := self.raw.get("gripper"), dict)
+                and not {"command_joint", "mirror_joints"}.intersection(gripper)):
+            defaults = _read_robot_yaml(name)["gripper"]
+            for field in ("command_joint", "mirror_joints"):
+                gripper[field] = defaults[field]
         self.grippers_by_side()
 
     def grippers_by_side(self) -> dict[Side, GripperSpec]:
@@ -510,9 +535,7 @@ def get_robot(name: str = "yam", overrides: dict | None = None) -> RobotSpec:
     Returns:
         RobotSpec: The parsed, structured spec (with overrides applied if given).
     """
-    path = os.path.join(_ROBOT_CFG_DIR, f"{name}.yaml")
-    with open(path, "r") as f:
-        data = yaml.safe_load(f)
+    data = _read_robot_yaml(name)
     if overrides:
         data = deep_merge(data, overrides)
     return RobotSpec(name, data)
