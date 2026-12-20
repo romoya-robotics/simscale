@@ -139,7 +139,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
             assist.reset()
         self._prev_right_gripper_command = torch.full(
             (self.num_envs,),
-            self.robot.spec.finger_open("right"),
+            self._gripper_specs[Side.RIGHT].open_m,
             dtype=torch.float32,
             device=self.device,
         )
@@ -227,9 +227,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         for assist in getattr(self, "grasp_assists", {}).values():
             assist.reset(env_ids)
         if hasattr(self, "_prev_right_gripper_command"):
-            self._prev_right_gripper_command[env_ids] = self.robot.spec.finger_open(
-                "right"
-            )
+            self._prev_right_gripper_command[env_ids] = self._gripper_specs[Side.RIGHT].open_m
             self._right_handle_fixed_joint_release_blocked[env_ids] = False
         # Clear charger-Z history; the stability gate will re-arm once the buffer refills.
         self._charger_z_history[env_ids] = 0.0
@@ -500,7 +498,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
                 actions, dtype=torch.float32, device=self.device
             )
         right_command = action_tensor[:, YamActionLayout.RIGHT_GRIPPER]
-        gripper = self.robot.spec.gripper_for(Side.RIGHT)
+        gripper = self._gripper_specs[Side.RIGHT]
         opening = gripper.opens(self._prev_right_gripper_command, right_command, 1.0e-6)
         closing = gripper.closes(self._prev_right_gripper_command, right_command, 1.0e-6)
         self._right_handle_fixed_joint_release_blocked[closing] = False

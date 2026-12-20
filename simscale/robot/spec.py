@@ -27,14 +27,17 @@ _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs",
 _CONTACT_SENSOR_SUFFIX = "_contact"
 
 
-class RobotSpec:
-    """Structured, read-only view over a robot's ``configs/robot/<name>.yaml``.
+def migrate_robot_config(config: dict) -> dict:
+    """Prepare a saved task for cfg.from_dict without restoring derived gripper records."""
+    result = deepcopy(config)
+    robot = result.get("_robot_spec")
+    if isinstance(robot, dict) and "raw" in robot:
+        robot.pop("_grippers", None)
+    return result
 
-    Property accessors return the parsed sub-dicts as-is; the typed accessors below them
-    return calibrated values in the shapes the rest of the codebase expects (tuples for
-    poses, floats for joint positions). ``raw`` is the full parsed document — an escape
-    hatch for fields that do not yet have a dedicated accessor.
-    """
+
+class RobotSpec:
+    """Robot YAML settings with gripper calibration validated at construction and on access."""
 
     def __init__(self, name: str, data: dict):
         """Wrap a parsed robot-calibration document.
@@ -45,14 +48,19 @@ class RobotSpec:
         """
         self.name = name
         self.raw = data
-        gripper = data.get("gripper")
+        self.grippers_by_side()
+
+    def grippers_by_side(self) -> dict[Side, GripperSpec]:
+        if not isinstance(self.raw, dict):
+            raise ValueError(f"Expected a robot mapping, got {self.raw!r}")
+        gripper = self.raw.get("gripper")
         if not isinstance(gripper, dict):
             raise ValueError(f"Expected a gripper mapping, got {gripper!r}")
         mirrors = gripper.get("mirror_joints")
         if not isinstance(mirrors, list):
             raise ValueError(f"Expected a list of mirror_joints, got {mirrors!r}")
-        self._grippers = {
-            side.value: GripperSpec(
+        return {
+            side: GripperSpec(
                 command_joint=gripper.get("command_joint"),
                 mirror_joints=tuple(mirrors),
                 open_m=gripper.get(f"{side.value}_finger_open_pos"),
@@ -62,7 +70,7 @@ class RobotSpec:
         }
 
     def gripper_for(self, side: Side) -> GripperSpec:
-        return self._grippers[side.value]
+        return self.grippers_by_side()[side]
 
     # ---- gripper -------------------------------------------------------
     @property
