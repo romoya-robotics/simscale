@@ -26,11 +26,15 @@ class GripperTest(unittest.TestCase):
         for arm in raw["arms"].values():
             arm.pop("name", None)
         raw["cameras"]["left_wrist"]["prim_path"] = "{ENV_REGEX_NS}/Custom"
+        saved = {"_robot_spec": {"name": "yam", "raw": raw}}
         del raw["gripper"]["command_joint"]
         with self.assertRaisesRegex(ValueError, "joint"):
             RobotSpec("yam", raw)
+        with self.assertRaisesRegex(ValueError, "joint"):
+            migrate_robot_config(saved)
         del raw["gripper"]["mirror_joints"]
         spec = RobotSpec("yam", raw)
+        self.assertEqual(migrate_robot_config(saved)["_robot_spec"]["raw"], spec.raw)
         self.assertEqual(spec.gripper_for(Side.LEFT), GripperSpec("left_finger", ("right_finger",), -0.03, 0.0))
         self.assertEqual(spec.camera_prim_path("left_wrist"), "{ENV_REGEX_NS}/Custom")
         self.assertNotIn("command_joint", raw["gripper"])
@@ -68,9 +72,8 @@ class GripperTest(unittest.TestCase):
                 target._robot_spec.finger_open("left")
 
     def test_integer_endpoint_reload(self):
-        for source in (get_robot(), get_robot(overrides={"gripper": {"left_finger_closed_pos": 0}})):
+        for config in (TaskCfg(get_robot()), TaskCfg(get_robot(overrides={"gripper": {"left_finger_closed_pos": 0}}))):
             saved = {"_robot_spec": {"raw": {"gripper": {"left_finger_closed_pos": -1}}}}
-            config = TaskCfg(source)
             config.from_dict(migrate_robot_config(saved))
             target = TaskCfg(get_robot())
             target.from_dict(config.to_dict())

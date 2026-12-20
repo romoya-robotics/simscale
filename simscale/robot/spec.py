@@ -28,15 +28,13 @@ _CONTACT_SENSOR_SUFFIX = "_contact"
 
 
 def _read_robot_yaml(name: str) -> dict:
-    with open(os.path.join(_ROBOT_CFG_DIR, f"{name}.yaml")) as file:
-        return yaml.safe_load(file)
+    return yaml.safe_load(Path(_ROBOT_CFG_DIR, f"{name}.yaml").read_text(encoding="utf-8"))
 
 
 def _normalize_gripper_positions(raw: dict) -> None:
     if isinstance(raw, dict) and isinstance(gripper := raw.get("gripper"), dict):
         for side in Side:
-            for end in ("open", "closed"):
-                key = f"{side.value}_finger_{end}_pos"
+            for key in (f"{side.value}_finger_open_pos", f"{side.value}_finger_closed_pos"):
                 if type(value := gripper.get(key)) is int:
                     try:
                         gripper[key] = float(value)
@@ -50,7 +48,11 @@ def migrate_robot_config(config: dict) -> dict:
     robot = result.get("_robot_spec")
     if isinstance(robot, dict):
         robot.pop("_grippers", None)
-        _normalize_gripper_positions(robot.get("raw"))
+        sections = {"arms", "cameras", "controller", "controller_randomization", "fingers", "grasp", "gripper", "physics"}
+        if isinstance(raw := robot.get("raw"), dict) and robot.get("name") == "yam" and sections <= raw.keys():
+            robot["raw"] = RobotSpec("yam", raw).raw
+        else:
+            _normalize_gripper_positions(raw)
     return result
 
 
@@ -71,8 +73,7 @@ class RobotSpec:
                 and isinstance(gripper := self.raw.get("gripper"), dict)
                 and not {"command_joint", "mirror_joints"}.intersection(gripper)):
             defaults = _read_robot_yaml(name)["gripper"]
-            for field in ("command_joint", "mirror_joints"):
-                gripper[field] = defaults[field]
+            gripper.update({key: defaults[key] for key in ("command_joint", "mirror_joints")})
         self.grippers_by_side()
 
     def grippers_by_side(self) -> dict[Side, GripperSpec]:

@@ -50,6 +50,7 @@ def capture(output: Path) -> None:
             read_positions = server.methods["get_joint_pos"].workfn
             read_observations = server.methods["get_observations"].workfn
             env.cfg.from_dict({"_robot_spec": {"raw": {"gripper": {"left_finger_open_pos": -0.03}}}})
+            np.testing.assert_equal(env.cfg._robot_spec.finger_open("left"), -0.03)
             limits = clients.submit(server.methods["get_gripper_limits"].workfn)
             while wait([limits], timeout=0.001).not_done:
                 portal_server.process_pending_requests()
