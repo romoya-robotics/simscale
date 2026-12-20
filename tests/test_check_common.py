@@ -162,7 +162,7 @@ class ComparisonTest(unittest.TestCase):
                     self._assert_camera_options(command, flags, expected)
 
     def _assert_camera_options(self, command, flags, expected):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(prefix="replay:") as temporary:
             repo = Path(temporary).resolve()
             write = partial(write_fixture, repo)
             write(repo / "scripts/replay_data.py", """import sys

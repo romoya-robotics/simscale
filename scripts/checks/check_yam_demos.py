@@ -85,8 +85,8 @@ if __name__ == "__main__":
     if args.repeat:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     if args.write_golden:
-        with patch.dict(os.environ, PYTHONPATH=str(CHECKS)):
-            raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args))
+        with patch.dict(os.environ, PYTHONPATH=""):
+            raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args, helper=Path(lerobot.__file__)))
     args.output_dir = check_common.create_output_dir(parser, args.output_dir)
     if args.demo is None:
         raise SystemExit(run_demos(args, flags))
