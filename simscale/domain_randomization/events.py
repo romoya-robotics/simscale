@@ -727,15 +727,23 @@ class DomainRandomizationManager:
 
         scene = self._env.scene
         materials = self.cfg.materials
-        assets_to_randomize = [(name, f"{scene.env_regex_ns}/{name}") for name in materials.object_names]
-        workstation = f"{scene.env_regex_ns}/Workstation"
-        if materials.randomize_workstation:
-            assets_to_randomize.append(("Workstation", workstation))
         arm_paths = {}
-        if materials.enabled and (materials.randomize_robot_arms or materials.tint_workstation_and_robots):
-            arm_paths = {"LeftArm": scene["left_arm"].cfg.prim_path, "RightArm": scene["right_arm"].cfg.prim_path}
-            if materials.randomize_robot_arms:
-                assets_to_randomize.extend(arm_paths.items())
+        if materials.enabled:
+            both_arms = materials.randomize_robot_arms or materials.tint_workstation_and_robots
+            for name, arm in (("LeftArm", "left_arm"), ("RightArm", "right_arm")):
+                if both_arms or name in materials.object_names:
+                    arm_paths[name] = scene[arm].cfg.prim_path
+
+        workstation = f"{scene.env_regex_ns}/Workstation"
+        names_by_path = {}
+        for name in materials.object_names:
+            path = arm_paths.get(name, f"{scene.env_regex_ns}/{name}")
+            names_by_path.setdefault(path, name)
+        if materials.randomize_workstation:
+            names_by_path.setdefault(workstation, "Workstation")
+        if materials.randomize_robot_arms:
+            for name, path in arm_paths.items():
+                names_by_path.setdefault(path, name)
 
         def resolve_path(path: str, env_idx: int) -> str:
             return path.replace(scene.env_regex_ns, scene.env_prim_paths[env_idx], 1)
@@ -747,18 +755,10 @@ class DomainRandomizationManager:
             prim_groups_per_object = self.cfg.materials.prim_groups_per_object
             semantic_groups_per_object = self.cfg.materials.semantic_groups_per_object
             for env_idx in env_ids.tolist():
-                for asset_name, path_template in assets_to_randomize:
+                for path_template, asset_name in names_by_path.items():
                     prim_path = resolve_path(path_template, env_idx)
                     prim = stage.GetPrimAtPath(prim_path)
                     if prim.IsValid():
-                        # Extract object name from path (e.g., "/World/envs/env_0/obj_0" -> "obj_0")
-                        # For workstation/arms, use the asset name directly
-                        object_name = None
-                        if asset_name in ["Workstation", "LeftArm", "RightArm"]:
-                            object_name = asset_name
-                        elif asset_name in self.cfg.materials.object_names:
-                            object_name = asset_name
-
                         semantic_groups = semantic_groups_per_object.get(asset_name)
                         groups = prim_groups_per_object.get(asset_name)
                         library = self._material_library
@@ -768,14 +768,14 @@ class DomainRandomizationManager:
                             stage,
                             prim,
                             library,
-                            object_name=object_name,
+                            object_name=asset_name,
                             prim_groups=groups,
                             semantic_groups=semantic_groups,
                         )
 
         if self.cfg.materials.enabled and self._material_properties is not None:
             for env_idx in env_ids.tolist():
-                for _, path_template in assets_to_randomize:
+                for path_template in names_by_path:
                     prim = stage.GetPrimAtPath(resolve_path(path_template, env_idx))
                     if prim.IsValid():
                         self._material_properties.apply(prim)

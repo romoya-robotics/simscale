@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import check_common
+import check_yam_lerobot as lerobot
 import numpy as np
 import torch
 from isaaclab.utils.math import quat_apply
@@ -20,10 +21,13 @@ YAW_STEP_RAD = 0.02
 TIPS_M = (("left_finger", (-0.0908, 0.025, -0.045)), ("right_finger", (-0.025, -0.0907, -0.045)))
 
 
+def pot_assets():
+    return {"pot": str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000000"),
+            "cooktop": str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000")}
+
+
 def pot_environment(mode: str, **kwargs):
-    assets = {"pot": str(check_common.REPO_ROOT / "objects/Pot_eval/cooking_pot_000000"),
-              "cooktop": str(check_common.REPO_ROOT / "objects/Cooktop_eval/induction_cooktop_000000")}
-    return create_task_environment(task_name="PutPotOnCooktop-v0", assets_instance_paths=assets, mode=mode, device="cpu",
+    return create_task_environment(task_name="PutPotOnCooktop-v0", assets_instance_paths=pot_assets(), mode=mode, device="cpu",
                                    seed=0, init_joint_pos_randomization=0.0, disable_default_recorder=True, **kwargs)
 
 
@@ -114,6 +118,34 @@ def check_arm_routing() -> None:
         cfg.scene.build_from_spec(RobotSpec("yam", data))
 
 
+def check_restored_paths(robot, roots) -> None:
+    cfg = make_task_env(PutPotOnCooktopManagerEnvCfg, lambda cfg, **kw: cfg, env_name="PutPotOnCooktop-v0",
+                        assets_instance_paths=pot_assets(), mode="replay", device="cpu", seed=0,
+                        init_joint_pos_randomization=0.0, disable_default_recorder=True,
+                        enable_camera_rendering=True, observation_modalities=["rgb"], camera_width=64, camera_height=48)
+    cfg.from_dict(migrate_robot_config({"_robot_spec": {"raw": robot}}))
+    with closing(PutPotOnCooktopManager(cfg)) as env:
+        env.reset(seed=0)
+        check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
+        cameras = [env.scene[f"{name}_camera"] for name in ("top", "left_wrist", "right_wrist")]
+        before = [camera.frame.torch.item() for camera in cameras]
+        targets = torch.cat([env.scene[arm].data.joint_pos.torch[:, :7] for arm in ("left_arm", "right_arm")], dim=1)
+        with (patch.multiple(lerobot, create=True, omni=omni, get_eventdispatcher=get_eventdispatcher,
+                             _syntheticdata=_syntheticdata), lerobot.rendered_frames() as rendered):
+            env.step(targets)
+        for camera, frame in zip(cameras, before, strict=True):
+            if camera._render_data.render_product.path not in rendered or camera.frame.torch.item() <= frame:
+                raise check_common.CheckFailed(f"Restored camera did not render: {camera.cfg.prim_path}")
+            np.testing.assert_equal(camera.data.output["rgb"].torch.shape[1:3], (48, 64))
+        for side, root in zip(("left", "right"), roots, strict=True):
+            paths = {f"{side}_arm": root, f"{side}_wrist_camera": f"{root}/arm/link_6/wrist_camera",
+                     f"{side}_arm_lf_contact": f"{root}/arm/left_finger", f"{side}_arm_rf_contact": f"{root}/arm/right_finger"}
+            for name, expected in paths.items():
+                actual = env.scene[name].cfg.prim_path.replace(env.scene.env_regex_ns, SCENE, 1)
+                if actual != expected or not env.sim.stage.GetPrimAtPath(expected).IsValid():
+                    raise check_common.CheckFailed(f"Restored {name} expected at {expected}, found {actual}")
+
+
 def check_viewports(cameras=CAMERAS, **kwargs) -> None:
     with closing(pot_environment("teleoperation", enable_grasp_ray_viz=True, **kwargs)) as env, ExitStack() as stack:
         windows = setup_real_camera_viewports_from_scene(env.scene)
@@ -171,6 +203,27 @@ def changed_prims(roots=ROOTS, **overrides) -> dict[str, np.ndarray]:
                 measure(tint_paths, events, "_apply_color_tint_recursive"):
             env.reset(seed=0)
         check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
+        manager = env._domain_rand_manager
+        properties = manager._material_properties
+        left = roots[0].rsplit("/", 1)[-1]
+        for labels, both in ((["LeftArm"], False), ([left], True), ([left, "LeftArm"], False)):
+            label = labels[0]
+            selections = {name: {"include": ["Wood"]} for name in labels}
+            settings = {"per_object": selections, "randomize_robot_arms": both,
+                        "randomize_workstation": False, "tint_workstation_and_robots": {"enabled": False}}
+            manager.cfg.materials = build_domain_randomization_cfg({"materials": settings}, enabled=True).materials
+            with (patch.object(properties, "apply", wraps=properties.apply) as calls,
+                  patch.object(events, "_apply_color_tint_recursive") as tint,
+                  patch.object(manager, "_material_library", object()),
+                  patch.object(events, "_bind_random_material_for_asset") as bindings):
+                manager.apply_randomization(torch.tensor([0]))
+            tint.assert_not_called()
+            paths = tuple(str(call.args[0].GetPath()) for call in calls.call_args_list)
+            if paths != (roots if both else roots[:1]):
+                raise check_common.CheckFailed(f"Wrong material targets for {label}, {both=}: {paths}")
+            selected = [(str(c.args[1].GetPath()), c.kwargs["object_name"]) for c in bindings.call_args_list]
+            if selected != list(zip(paths, (label, "RightArm"))):
+                raise check_common.CheckFailed(f"Wrong material filters for {label}, {both=}: {selected}")
     changes = dict(properties=np.asarray(sorted(property_paths)), tint=np.asarray(sorted(tint_paths)))
     for kind, paths in changes.items():
         for root in roots:
@@ -187,11 +240,7 @@ if __name__ == "__main__":
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     if args.write_golden:
         raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0]], args))
-    if args.output_dir:
-        args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
-        if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
-            parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
-        args.output_dir.mkdir(parents=True)
+    args.output_dir = check_common.create_output_dir(parser, args.output_dir)
     from simscale.envs.launcher import add_simulation_args, launch_app
     from simscale.teleoperation.portal_server import apply_teleop_render_optimizations
     from simscale.utils.perception import setup_real_camera_viewports_from_scene
@@ -199,19 +248,25 @@ if __name__ == "__main__":
     app = launch_app(parser.parse_args(["--device", "cpu", "--enable_cameras", "--camera_renderer", "isaac_rtx"]))
     try:
         import omni.usd
+        from carb.eventdispatcher import get_eventdispatcher
+        from omni.syntheticdata import _syntheticdata
         from pxr import Usd, UsdGeom, UsdShade
         from simscale.domain_randomization import events
+        from simscale.domain_randomization.builder import build_domain_randomization_cfg
+        from simscale.envs.tasks.put_pot_on_cooktop_manager import PutPotOnCooktopManager
         from simscale.envs.tasks.put_pot_on_cooktop_manager_cfg import PutPotOnCooktopManagerEnvCfg
-        from simscale.robot.spec import RobotSpec, get_robot
+        from simscale.envs.tasks.yam_bimanual_env import make_task_env
+        from simscale.robot.spec import RobotSpec, get_robot, migrate_robot_config
         from simscale.utils.task_creation import create_task_environment
         print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}\n[CHECK] GPU {torch.cuda.get_device_name(0)}")
         check_arm_routing()
+        robot = {"arms": {"left": {"prim_root": "West"}, "right": {"prim_root": "East"}}}
+        roots = (f"{SCENE}/West", f"{SCENE}/East")
+        check_restored_paths(robot, roots)
         check_viewports()
         with tempfile.TemporaryDirectory() as temporary:
             output = args.output_dir or Path(temporary)
             np.savez(output / OUTPUT_NAMES[0], **changed_prims())
-            robot = {"arms": {"left": {"prim_root": "West"}, "right": {"prim_root": "East"}}}
-            roots = (f"{SCENE}/West", f"{SCENE}/East")
             cameras = (CAMERAS[0], *(f"{root}/arm/link_6/wrist_camera" for root in roots))
             check_viewports(cameras, config_overrides={"robot": robot})
             changed_prims(roots, robot=robot)

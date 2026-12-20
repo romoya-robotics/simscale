@@ -15,6 +15,14 @@ from simscale.robot.yam import ROBOT, build_yam_articulation
 from simscale.utils.perception import intrinsics_to_matrix
 
 
+def _arm_roots(spec) -> dict[str, str]:
+    roots = {name: spec.arm_prim_root(name) for name in spec.arm_names}
+    sides = {arm.name: arm.side.value for arm in spec.manipulators}
+    if sides != {"left_arm": "left", "right_arm": "right"} or len(set(roots.values())) != 2:
+        raise ValueError(f"Invalid YAM arm sides or duplicate roots: {sides=}, {roots=}")
+    return roots
+
+
 @configclass
 class YamBimanualSceneCfg(InteractiveSceneCfg):
     """IsaacLab scene configuration for the YAM bimanual workstation.
@@ -62,6 +70,18 @@ class YamBimanualSceneCfg(InteractiveSceneCfg):
         """
         self.build_from_spec(ROBOT)
 
+    def sync_robot_paths(self, spec) -> None:
+        """Apply restored robot paths to the arms and enabled sensors before scene creation."""
+        for name, root in _arm_roots(spec).items():
+            getattr(self, name).prim_path = f"{{ENV_REGEX_NS}}/{root}"
+        for sensors in spec.contact_sensor_topology().values():
+            for name, subpath in sensors:
+                if (sensor := getattr(self, name, None)) is not None:
+                    sensor.prim_path = f"{{ENV_REGEX_NS}}/{subpath}"
+        for name in spec.camera_names:
+            if (camera := getattr(self, f"{name}_camera", None)) is not None:
+                camera.prim_path = spec.camera_prim_path(name)
+
     def build_from_spec(self, spec, *, renderer_cfg=None):
         """(Re)build the two arms and the cameras from a :class:`RobotSpec`.
 
@@ -75,10 +95,7 @@ class YamBimanualSceneCfg(InteractiveSceneCfg):
             renderer_cfg: Renderer configuration shared by the camera views.
                 Each sensor receives its own copy. Defaults to the session settings.
         """
-        roots = {name: spec.arm_prim_root(name) for name in spec.arm_names}
-        sides = {arm.name: arm.side.value for arm in spec.manipulators}
-        if sides != {"left_arm": "left", "right_arm": "right"} or len(set(roots.values())) != 2:
-            raise ValueError(f"Invalid YAM arm sides or duplicate roots: {sides=}, {roots=}")
+        roots = _arm_roots(spec)
         for arm in spec.manipulators:
             side = arm.side.value
             arm_cfg = build_yam_articulation(spec, side=side)

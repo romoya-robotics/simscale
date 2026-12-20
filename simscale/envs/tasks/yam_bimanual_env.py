@@ -22,7 +22,7 @@ from simscale.envs.manipulation_env import ManipulationEnv
 from simscale.objects.physics import iter_physics_fragments, spawn_from_usd_with_rigid_body_ccd
 from simscale.rendering import camera_config
 from simscale.robot.manipulator import Side
-from simscale.robot.spec import get_robot
+from simscale.robot.spec import get_robot, normalize_gripper_positions
 from simscale.robot.yam import ROBOT, YamActionLayout, YamRobot
 from simscale.utils.recorders import (
     LeRobotRecorderManager,
@@ -104,6 +104,7 @@ def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
     # Keep the resolved mode and variant settings with the environment configuration.
     # Task managers and MimicGen signals use these settings at runtime.
     cfg._resolved_config = deepcopy(cfg_yaml)
+    normalize_gripper_positions(cfg._resolved_config.get("robot"))
     cfg.grasp_assist = deepcopy(cfg_yaml.get('grasp_assist') or {})
 
     # A grasp-assist mechanism that creates runtime joints needs independent physics scenes.
@@ -479,6 +480,8 @@ class YamBimanualEnv(ManipulationEnv):
                 for optional features (enable_gripper_grasp_clamp, etc.).
         """
         robot_spec = deepcopy(getattr(cfg, "_robot_spec", ROBOT))
+        if hasattr(cfg, "_robot_spec"):
+            cfg.scene.sync_robot_paths(robot_spec)
         self._gripper_specs = robot_spec.grippers_by_side()
 
         # This env records via a custom ManualControlRecorderManager (manual save/discard),

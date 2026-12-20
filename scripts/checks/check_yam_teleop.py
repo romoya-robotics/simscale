@@ -30,9 +30,11 @@ def capture(output: Path) -> None:
     portal.setup(host="127.0.0.1")
     env = create_task_environment(
         task_name=TASK, assets_instance_paths=assets, mode="teleoperation", device="cpu", seed=0,
+        config_overrides={"robot": {"gripper": {"left_finger_closed_pos": np.int64(0)}}},
         init_joint_pos_randomization=0.0, enable_grasp_ray_viz=False, disable_default_recorder=True,
     )
     with closing(env):
+        np.testing.assert_equal(type(env.cfg._resolved_config["robot"]["gripper"]["left_finger_closed_pos"]), float)
         check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
         env.reset(seed=0)
         for name, poses in (("pot", program.pot_pose), ("cooktop", program.cooktop_pose)):
@@ -97,11 +99,7 @@ if __name__ == "__main__":
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     if args.write_golden:
         raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], "--headless"], args))
-    if args.output_dir is not None:
-        args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
-        if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
-            parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
-        args.output_dir.mkdir(parents=True)
+    args.output_dir = check_common.create_output_dir(parser, args.output_dir)
 
     from simscale.envs.launcher import add_simulation_args, launch_app
     from simscale.teleoperation.portal_server import PortalSimServer

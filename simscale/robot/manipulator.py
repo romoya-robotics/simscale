@@ -17,6 +17,14 @@ class Side(Enum):
     RIGHT = "right"
 
 
+def gripper_endpoint_m(position: object) -> float:
+    if isinstance(position, np.generic) and position.dtype.kind in "iuf":
+        position = position.item()
+    if type(position) not in (int, float, np.longdouble) or not abs(position) <= float(np.finfo(np.float32).max):
+        raise ValueError(f"Invalid float32 travel endpoint {position!r} m")
+    return float(position)
+
+
 @dataclass(frozen=True)
 class GripperSpec:
     """The command joint and its mirrors share one position in metres."""
@@ -35,14 +43,8 @@ class GripperSpec:
                 raise ValueError(f"Invalid gripper joint name {joint!r}")
         if len(set(joints)) != len(joints):
             raise ValueError(f"Repeated gripper joint in {joints!r}")
-        max_m = float(np.finfo(np.float32).max)
         for field in ("open_m", "closed_m"):
-            position = getattr(self, field)
-            if isinstance(position, np.generic) and position.dtype.kind in "iuf":
-                position = position.item()
-            if type(position) not in (int, float, np.longdouble) or not -max_m <= position <= max_m:
-                raise ValueError(f"Invalid float32 travel endpoint {position!r} m")
-            object.__setattr__(self, field, float(position))
+            object.__setattr__(self, field, gripper_endpoint_m(getattr(self, field)))
         with np.errstate(over="ignore", invalid="ignore"):
             travel_m = np.float32(self.closed_m) - np.float32(self.open_m)
         if not np.isfinite(travel_m) or travel_m == 0:

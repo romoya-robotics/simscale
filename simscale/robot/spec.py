@@ -20,7 +20,7 @@ import numpy as np
 import yaml
 
 from simscale.configs.loader import deep_merge
-from simscale.robot.manipulator import ArticulationSpec, FingerSpec, GripperSpec, Manipulator, Side, validated_name
+from simscale.robot.manipulator import ArticulationSpec, FingerSpec, GripperSpec, Manipulator, Side, gripper_endpoint_m, validated_name
 
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
 
@@ -33,15 +33,12 @@ def _read_robot_yaml(name: str) -> dict:
     return yaml.safe_load(Path(_ROBOT_CFG_DIR, f"{name}.yaml").read_text(encoding="utf-8"))
 
 
-def _normalize_gripper_positions(raw: dict) -> None:
-    if isinstance(gripper := raw.get("gripper"), dict):
+def normalize_gripper_positions(raw: dict | None) -> None:
+    if isinstance(raw, dict) and isinstance(gripper := raw.get("gripper"), dict):
         for side in Side:
             for key in (f"{side.value}_finger_open_pos", f"{side.value}_finger_closed_pos"):
-                if type(value := gripper.get(key)) is int:
-                    try:
-                        gripper[key] = float(value)
-                    except OverflowError as error:
-                        raise ValueError(f"Invalid {key}: {value!r}") from error
+                if key in gripper:
+                    gripper[key] = gripper_endpoint_m(gripper[key])
 
 
 def _mapping(field: str, value: dict) -> dict:
@@ -65,7 +62,7 @@ def _lookup(field: str, table: dict, key: str):
 
 
 def _normalize_raw(raw: dict) -> None:
-    _normalize_gripper_positions(raw)
+    normalize_gripper_positions(raw)
     if isinstance(rows := raw.get("manipulators"), dict):
         raw["manipulators"] = {name: deepcopy(row) for name, row in rows.items()}
     cameras = raw.get("cameras", {})
@@ -88,6 +85,8 @@ def _normalize_raw(raw: dict) -> None:
 def migrate_robot_config(config: dict) -> dict:
     """Copy a saved task or patch for Isaac Lab's from_dict, dropping derived robot fields."""
     result = deepcopy(config)
+    if isinstance(resolved := result.get("_resolved_config"), dict):
+        normalize_gripper_positions(resolved.get("robot"))
     robot = result.get("_robot_spec")
     if isinstance(robot, dict):
         for key in ("_grippers", "articulations", "_arm_keys", "_camera_paths", "manipulators", "_by_side", "_by_name"):
