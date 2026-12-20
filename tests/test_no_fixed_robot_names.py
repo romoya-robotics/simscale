@@ -9,6 +9,7 @@ import unittest
 from collections import ChainMap, Counter
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 
 PENDING = frozenset(f"simscale/{name}" for name in """
 domain_randomization/events.py envs/mimic/hang_mug_on_tree_mimic_env.py envs/mimic/hang_mug_on_tree_mimic_env_cfg.py envs/mimic/yam_mimic_env.py
@@ -89,7 +90,7 @@ def number(node, types):
 
 
 def string_key(key):
-    return isinstance(key, ast.JoinedStr) or isinstance(getattr(key, "value", None), str)
+    return isinstance(key, ast.JoinedStr) or literal_text(key) is not None
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,7 @@ class Origin:
     indices: tuple[ast.expr, ...] = ()
     fields: tuple[frozenset["Origin"], ...] = ()
     row: tuple[frozenset["Origin"], ...] = ()
-    mapping: ast.Dict | None = None
+    mapping: ast.Dict | ast.Call | None = None
     entries: tuple[tuple[str, frozenset["Origin"]], ...] = ()
     elements: frozenset["Origin"] = frozenset()
     definition: ast.FunctionDef | ast.AsyncFunctionDef | None = None
@@ -111,17 +112,11 @@ class Origin:
             raise ValueError(f"Invalid origin {self!r}")
 
     def bound_to(self, name):
-        if self.mapping is None:
+        if not isinstance(self.mapping, ast.Dict):
             return self
         literal = self.mapping.keys and all(isinstance(v, ast.Constant) for v in self.mapping.values)
         named = CONFIG.search(name) or BODY_LOOKUP.search(name) and not (name == "body" and literal)
-        return Origin(name if named else self.text, entries=self.entries)
-
-    def is_limit_pair(self):
-        return "limits" in self.text and len(self.indices) == 2 and not any(isinstance(i, ast.Slice) for i in self.indices)
-
-    def has_rows(self):
-        return self.outer_tuple is not None and sum(isinstance(i, ast.Slice) for i in self.outer_tuple.elts) >= 2
+        return Origin(name if named else self.text, entries=self.entries) if named or self.text != "{}" else self
 
 
 def texts(aliases, name):
@@ -150,6 +145,19 @@ def split_index(node):
     return node, tuple(items)
 
 
+def choices(node):
+    if isinstance(node, ast.IfExp):
+        return node.body, node.orelse
+    for i, value in enumerate(node.values):
+        if isinstance(value, ast.Constant) and bool(value.value) == isinstance(node.op, ast.Or):
+            return node.values[:i + 1]
+    return node.values
+
+
+def literal_entries(mapping):
+    return {key: v for k, v in zip(mapping.keys, mapping.values) if (key := literal_text(k)) is not None}
+
+
 def project(sources, key):
     if sources and string_key(key):
         value = literal_text(key)
@@ -169,9 +177,8 @@ def project(sources, key):
 
 
 def irrefutable(pattern):
-    if isinstance(pattern, ast.MatchAs):
-        return pattern.pattern is None or irrefutable(pattern.pattern)
-    return isinstance(pattern, ast.MatchOr) and any(map(irrefutable, pattern.patterns))
+    return (isinstance(pattern, ast.MatchAs) and (pattern.pattern is None or irrefutable(pattern.pattern)) or
+            isinstance(pattern, ast.MatchOr) and any(map(irrefutable, pattern.patterns)))
 
 
 def fixed_index_rank(node, aliases, resolve):
@@ -191,13 +198,12 @@ def fixed_index_rank(node, aliases, resolve):
         fields = project((source,), items[0]) if items and not (BODIES.search(root) or COLUMNS.search(root)) else None
         for origin in (source,) if fields is None else fields:
             ranks.append(index_rank(lookup, origin, items if fields is None else items[1:], aliases))
-    inner = node.value
-    if not any(ranks) and isinstance(inner, ast.Subscript):
+    if not any(ranks) and isinstance(inner := node.value, ast.Subscript):
         sliced = any(isinstance(i, ast.Slice) or isinstance(i, ast.Constant) and i.value in (None, Ellipsis) for i in items)
         while isinstance(inner, ast.Subscript):
             if isinstance(inner.slice, ast.Tuple):
-                if sliced or any(isinstance(i, (ast.List, ast.Tuple)) or isinstance(i, ast.Name) and any(
-                        s.fields for s in aliases.get(i.id, ())) for i in inner.slice.elts[:-1]):
+                if sliced or any(isinstance(i, (ast.List, ast.Tuple, ast.ListComp)) or isinstance(i, ast.Name) and any(
+                        s.fields or s.elements for s in aliases.get(i.id, ())) for i in inner.slice.elts[:-1]):
                     return fixed_index_rank(inner, aliases, resolve)
             elif sliced and isinstance(inner.value, ast.Subscript) and not string_key(inner.value.slice):
                 return fixed_index_rank(inner, aliases, resolve)
@@ -217,19 +223,18 @@ def index_rank(lookup, source, items, aliases):
     known_vector = BODIES.search(source.text) or COLUMNS.search(source.text)
     selector = limits and ("limits" in source.text or not known_vector)
     selected = list(items[0 if idx else 1:-1]) if body or limits else []
-    if limits and len(items) == 1 and source.is_limit_pair():
+    limit_pair = "limits" in source.text and len(idx) == 2 and not any(isinstance(i, ast.Slice) for i in idx)
+    if limits and len(items) == 1 and limit_pair:
         selected.append(idx[1])
     pose = not column and ast.unparse(items[-1]) in (":3", "0:3", "3:", "3:7")
-    if not pose and not (selector and (len(items) > 1 or source.is_limit_pair())):
+    if not pose and not (selector and (len(items) > 1 or limit_pair)):
         selected.append(items[-1])
     for index in selected if body else ():
         if configuration(index, aliases):
             continue
-        if isinstance(index, ast.Subscript) and root_body(index.slice, aliases):
-            return len(items)
-        if isinstance(index, ast.Call) and getattr(index.func, "attr", None) == "get" and index.args and root_body(index.args[0], aliases):
-            return len(items)
-        if isinstance(index, ast.Name) and any(s.endswith("['arm']") for s in texts(aliases, index.id)):
+        if (isinstance(index, ast.Subscript) and root_body(index.slice, aliases) or
+                isinstance(index, ast.Call) and getattr(index.func, "attr", None) == "get" and index.args and root_body(index.args[0], aliases) or
+                isinstance(index, ast.Name) and any(s.endswith("['arm']") for s in texts(aliases, index.id))):
             return len(items)
     bounds = (b for i in selected for b in ((i.lower, i.upper) if isinstance(i, ast.Slice) else (i,)))
     return len(items) if any(number(bound, (int,)) for bound in bounds) else 0
@@ -273,6 +278,7 @@ def check_inputs(path, tree):
         raise AssertionError(f"{path}: review the inputs matching {names} ({actual})")
 
 
+ARRAY_METHODS = frozenset("clone detach copy deepcopy contiguous squeeze reshape astype view tolist cpu numpy float to".split())
 LOADER_MODULES = frozenset({"importlib", "importlib.util", "importlib.machinery", "runpy", "builtins", "pkgutil", "__builtins__", "__main__"})
 
 
@@ -281,16 +287,12 @@ def module_name(path):
 
 
 TASK_TABLE = f"{module_name(SETTINGS)}.TASKS"
-
-
-def tracked_exports():
-    return {key: {key} for key in (TASK_TABLE, "numpy.asarray", "torch.asarray")}
+FUNCTIONS = MappingProxyType({(p, n): frozenset({n}) for p, n in ((WORKER, "_factory"), (WRAPPER, "create_policy"))})
+EXPORTS = MappingProxyType({key: frozenset({key}) for key in (TASK_TABLE, "numpy.asarray", "torch.asarray")})
 
 
 def call_argument(call, position, *names):
-    if position < len(call.args):
-        return call.args[position]
-    return next((kw.value for kw in call.keywords if kw.arg in names), None)
+    return call.args[position] if position < len(call.args) else next((kw.value for kw in call.keywords if kw.arg in names), None)
 
 
 def import_name(item):
@@ -362,10 +364,16 @@ def join(target, other):
         target[name] = origins.union(target.get(name, ()))
 
 
+def module_parents(names):
+    return {name[:i] for name in names for i, char in enumerate(name) if char == "."}
+
+
 def scan_sources(sources, paths=None):
     trees = {path: ast.parse(source, path) for path, source in sources.items()}
     modules = LOADER_MODULES | {module_name(path) for path in trees}
-    exports, bindings, classes = {}, [], set()
+    modules |= module_parents(modules)
+    exports, bindings, classes = {k: set(v) for k, v in EXPORTS.items()}, set(), set()
+    importers = {"importlib.import_module": {"import_module"}, "builtins.__import__": {"__import__"}}
 
     def collect(path, statements, imports):
         module = module_name(path)
@@ -375,15 +383,16 @@ def scan_sources(sources, paths=None):
                 case ast.Name(id=name):
                     default = "builtins.__import__" if name == "__import__" else f"{module}.{name}"
                     return imports.get(name, frozenset({default}))
-                case ast.IfExp(body=yes, orelse=no):
-                    return symbols(yes) | symbols(no)
+                case ast.BoolOp() | ast.IfExp():
+                    return frozenset().union(*(symbols(v) for v in choices(value)))
                 case ast.Call(func=ast.Name(id="getattr"), args=[obj, key, *_]) if (attr := literal_text(key)):
                     return symbols(ast.Attribute(obj, attr, ast.Load()))
                 case ast.Attribute(value=obj, attr=key):
-                    return frozenset(f"{owner}.{key}" for owner in symbols(obj))
-                case ast.Call(func=fn) if loaders := symbols(fn) & {"importlib.import_module", "builtins.__import__"}:
-                    names = {loader.split(".")[-1] for loader in loaders}
-                    return frozenset(imported_modules(value, names, path, modules))
+                    return frozenset(f"{m}.{key}" for s in symbols(obj) for m in {s} | (exports.get(s, set()) & modules))
+                case ast.Call(func=fn):
+                    names = {name for loader in symbols(fn) for name in importers.get(loader, exports.get(loader, ()))}
+                    if names := names & {"import_module", "__import__"}:
+                        return frozenset(imported_modules(value, names, path, modules))
             return frozenset()
 
         def assignments(target, value):
@@ -426,30 +435,27 @@ def scan_sources(sources, paths=None):
                 imports[node.name] = frozenset({qualified})
                 imports.update({f"{node.name}.{key}": origins for key, origins in members.maps[0].items()})
             elif isinstance(node, SCOPES):
-                tracked = (path, node.name) in ((WORKER, "_factory"), (WRAPPER, "create_policy"))
-                imports[node.name] = frozenset({node.name}) if tracked else frozenset()
+                imports[node.name] = FUNCTIONS.get((path, node.name), frozenset())
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for item in node.names:
                     _, _, bound = import_paths(path, node, item, modules)
                     imports[bound if item.name == "*" else import_name(item)] = frozenset({bound})
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                updates = {key: values for target in targets for key, values in assignments(target, node.value)}
-                imports.update(updates)
+                imports.update({key: values for target in targets for key, values in assignments(target, node.value)})
 
-    for path, tree in trees.items():
-        imports = {}
-        collect(path, tree.body, imports)
-        for alias, origins in imports.items():
-            destination = f"{module_name(path)}.{alias}"
-            if not origins or "." in alias:
-                exports[destination] = set()
-            bindings.extend((destination, source, source.split(".")[-1]) for source in origins)
-    modules |= classes
-    exports.update(tracked_exports())
     size = -1
     while (total := sum(map(len, exports.values()))) > size:
         size = total
+        for path, tree in trees.items():
+            imports = {}
+            collect(path, tree.body, imports)
+            for alias, origins in imports.items():
+                destination = f"{module_name(path)}.{alias}"
+                if not origins or "." in alias:
+                    exports.setdefault(destination, set())
+                bindings.update((destination, source, source.split(".")[-1]) for source in origins)
+        available = modules | classes
         for destination, source, name in bindings:
             if name == "*":
                 for key, symbols in tuple(exports.items()):
@@ -457,26 +463,22 @@ def scan_sources(sources, paths=None):
                     if owner == source[:-2]:
                         exports.setdefault(destination.removesuffix(source) + member, set()).update(symbols)
                 continue
-            symbols = exports.get(source, {name} & LOADERS) | ({source} & modules)
+            symbols = exports.get(source, {name} & LOADERS) | ({source} & available)
             for owner in exports.get(source.rpartition(".")[0], ()):
                 symbols.update(exports.get(f"{owner}.{name}", ()))
             if symbols:
                 exports.setdefault(destination, set()).update(symbols)
     packages = {p.split("/")[2] for p in trees if p.startswith("scripts/checks/") and p.count("/") > 2}
     packages = {name for name in packages if f"scripts/checks/{name}.py" not in trees}
-    paths = trees if paths is None else paths
-    return {p: sites for p in sorted(paths) if (sites := scan(p, trees[p], exports=exports, packages=packages))}
+    return {p: sites for p in sorted(trees if paths is None else paths) if (sites := scan(p, trees[p], exports=exports, packages=packages))}
 
 
-def loader_symbols(path, tree, exports, check_packages):
-    modules = LOADER_MODULES
-    known = LOADERS | modules | {"attrgetter", "vars", "getattr", "copy", "deepcopy", "clone", "unbind"}
-    names, assignments, imported = {name: {name} for name in known}, [], {}
-    names["np"] = {"numpy"}
+def loader_symbols(path, tree, exports, check_packages, may_miss):
+    known = LOADERS | LOADER_MODULES | {"attrgetter", "vars", "getattr", "copy", "deepcopy", "clone", "unbind"}
+    names, assignments, imported = {name: {name} for name in known} | {"np": {"numpy"}}, [], {}
     shadowed, imports, owners, parameters = set(), set(), {}, set()
     module = module_name(path)
-    exported_modules = {key[:i] for key in exports for i, char in enumerate(key) if char == "."}
-    importable = modules | exported_modules
+    exported_modules = module_parents(exports)
     packages = {a.asname or a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names}
 
     def collect(node, scope=(tree,)):
@@ -503,7 +505,7 @@ def loader_symbols(path, tree, exports, check_packages):
                             names.setdefault(key.rpartition(".")[2], set()).update(symbols)
                 symbols = set(exports.get(bound, ())) | ({bound} & exported_modules)
                 names.setdefault((scope[-1], alias), set()).update(symbols)
-                source = "__main__" if full == module else full if full in modules or full in exports else item.name
+                source = "__main__" if full == module else full if full in LOADER_MODULES or full in exports else item.name
                 if base != module:
                     root = source if item.asname or isinstance(node, ast.ImportFrom) else source.split(".")[0]
                     imported[item] = frozenset(symbols | ({root} & known))
@@ -522,10 +524,8 @@ def loader_symbols(path, tree, exports, check_packages):
         for scope in reversed(owners.get(node, ())):
             if (scope, name) in names:
                 return names[scope, name] | names.get(name, set())
-            if (scope, name) in parameters:
-                return set()
             if (scope, name) in shadowed:
-                break
+                return set() if (scope, name) in parameters else names.get(name, set())
         return names.get(name, set())
 
     def origin_symbols(node, source):
@@ -533,11 +533,16 @@ def loader_symbols(path, tree, exports, check_packages):
 
     def bound_origins(node, aliases):
         aliases = aliases or {}
-        if isinstance(node, ast.Name):
-            return aliases.get(node.id)
-        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-            return project(aliases.get(node.value.id), node.slice)
-        return None
+        match node:
+            case ast.Name(id=name):
+                return aliases.get(name)
+            case ast.Subscript(value=ast.Name(id=name), slice=key):
+                return project(aliases.get(name), key)
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="get"), args=[key, *default]) if string_key(key):
+                selected = project(aliases.get(name), key)
+                if default and may_miss(aliases.get(name), key, check_escapes=True):
+                    return (selected or frozenset()) | {Origin("", symbols=frozenset(symbol(default[0], aliases)))}
+                return selected
 
     def symbol(node, aliases=None):
         if (origins := bound_origins(node, aliases)) is not None:
@@ -545,31 +550,35 @@ def loader_symbols(path, tree, exports, check_packages):
             return extra.union(*(origin_symbols(node, s) for s in origins))
         callee = symbol(node.func, aliases) if isinstance(node, ast.Call) else set()
         match node:
+            case ast.BoolOp() | ast.IfExp():
+                return set().union(*(symbol(v, aliases) for v in choices(node)))
+            case ast.Call(func=ast.Attribute(value=ast.Dict() as obj, attr="get"), args=[key, *default]) if string_key(key):
+                item = literal_entries(obj).get(literal_text(key), default[0] if default else None)
+                return symbol(item, aliases) if item is not None else set()
             case ast.Call() if callee & {"import_module", "__import__"}:
-                return imported_modules(node, callee, path, importable)
+                return imported_modules(node, callee, path, LOADER_MODULES | exported_modules)
             case ast.Call(args=[obj], func=ast.Call(func=fn, args=[field])) if "attrgetter" in symbol(fn, aliases):
                 if (key := literal_text(field)) is not None:
                     for attr in key.split("."):
                         obj = ast.copy_location(ast.Attribute(obj, attr, ast.Load()), node)
                     return symbol(obj, aliases)
-                if symbol(obj, aliases) & modules:
+                if symbol(obj, aliases) & LOADER_MODULES:
                     raise AssertionError(f"{path}:{node.lineno} indirect loader {ast.unparse(node)}")
             case ast.Call(args=[obj, ast.Constant(value=str(key)), *_]) if "getattr" in callee:
                 return symbol(ast.copy_location(ast.Attribute(obj, key, ast.Load()), node), aliases)
             case ast.Subscript(value=ast.Attribute(attr="modules"), slice=key) if getattr(key, "value", module) in (module, "__main__"):
                 return {"__main__"}
             case ast.Call(args=[owner, *_]) | ast.Subscript(value=owner) | ast.Attribute(value=owner, attr="__dict__"):
-                if (not isinstance(node, ast.Call) or callee & {"getattr", "vars"}) and symbol(owner, aliases) & modules:
+                if (not isinstance(node, ast.Call) or callee & {"getattr", "vars"}) and symbol(owner, aliases) & LOADER_MODULES:
                     raise AssertionError(f"{path}:{node.lineno} indirect loader {ast.unparse(node)}")
             case ast.Attribute(value=obj, attr=key):
                 owner = symbol(obj, aliases)
                 candidates = {f"{m}.{key}" for m in owner} or {ast.unparse(node)}
                 exported = (candidates & exported_modules).union(*(exports.get(k, ()) for k in candidates))
-                origins = bound_origins(obj, aliases) or ()
-                unresolved = any(not origin_symbols(obj, s) for s in origins)
+                unresolved = any(not origin_symbols(obj, s) for s in bound_origins(obj, aliases) or ())
                 if not unresolved and all(k in exports or k in exported_modules for k in candidates):
                     return exported
-                if "importlib" in owner and f"importlib.{key}" in modules:
+                if "importlib" in owner and f"importlib.{key}" in LOADER_MODULES:
                     exported.add(f"importlib.{key}")
                 if "__main__" in owner or ast.unparse(obj).split(".")[-1] == module.split(".")[-1]:
                     return exported | names.get(key, set())
@@ -589,13 +598,20 @@ def loader_symbols(path, tree, exports, check_packages):
         size = total
         for name, value in assignments:
             names.setdefault(name, set()).update(symbol(value))
-    references, callees, local_names = {}, {}, shadowed | imports
+    references, callees, receivers, ranges, local_names = {}, {}, set(), {}, shadowed | imports
     for node, scope in owners.items():
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (scope[-1], node.id) not in local_names:
             references.setdefault(scope[-1], set()).add(node.id)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            references.setdefault(scope[-1], set()).update(node.names)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (scope[-1], node.func.id) not in local_names:
             callees.setdefault(scope[-1], set()).add(node.func.id)
-    return symbol, binding, owners, references, callees
+            if node.args and all((s, node.func.id) not in local_names for s in scope):
+                if node.func.id in ("len", "id", "bool", "int", "float"):
+                    receivers.add(node.args[0])
+                elif node.func.id == "range" and len(node.args) <= 3 and not node.keywords and all(number(arg, (int,)) for arg in node.args):
+                    ranges[node] = tuple(map(ast.literal_eval, node.args))
+    return symbol, binding, owners, references, callees, receivers, ranges
 
 
 def literal_text(node):
@@ -604,12 +620,9 @@ def literal_text(node):
             return value
         case ast.BinOp(left=left, op=ast.Add(), right=right):
             a, b = literal_text(left), literal_text(right)
-            if a is not None and b is not None:
-                return a + b
+            return a + b if a is not None and b is not None else None
         case ast.Call(func=ast.Attribute(value=obj, attr="strip" | "lower" | "casefold" as method), args=[], keywords=[]):
-            if (text := literal_text(obj)) is not None:
-                return getattr(text, method)()
-    return None
+            return getattr(text, method)() if (text := literal_text(obj)) is not None else None
 
 
 def root_body(node, aliases):
@@ -630,91 +643,117 @@ def root_body(node, aliases):
 def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
     expected = [(r.function, r.expression) for r in reviews if r.path == path]
     tree = source if isinstance(source, ast.Module) else ast.parse(source, path)
-    symbol, binding, owners, references, callees = loader_symbols(path, tree, exports or tracked_exports(), packages)
+    escaped, single_owner = set(), {}
+
+    def may_miss(mappings, key, *, check_escapes=False):
+        return not mappings or any(literal_text(key) not in dict(s.entries) or (check_escapes and s.mapping in escaped) for s in mappings)
+
+    symbol, binding, owners, references, callees, scalar_inputs, ranges = loader_symbols(path, tree, exports or EXPORTS, packages, may_miss)
+    effects = {n: (n.lineno, n.col_offset) for n in owners if isinstance(n, (ast.stmt, ast.expr))
+               and not isinstance(n, (ast.Assign, ast.Expr, ast.Return, ast.Name, ast.Constant, ast.Dict))
+               and not (isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load))
+               and not (isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and n.attr in ("shape", "get", "update"))
+               and not (isinstance(n, ast.For) and n.iter in ranges and isinstance(n.target, ast.Name))
+               and n not in ranges}
+    receivers = scalar_inputs.union(n.test for n in owners if isinstance(n, (ast.If, ast.IfExp, ast.While, ast.Assert)))
+    receivers.update(n.value for n in owners if (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets)
+                     or isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name))
+                     and isinstance(n.value, ast.Name) and not (BODIES.search(n.value.id) or COLUMNS.search(n.value.id)))
+    receivers.update(n.func.value for n in owners if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("get", "keys", "items", "values", "copy"))
+    receivers.update(arg for n in owners if isinstance(n, ast.Compare) for i, arg in enumerate((n.left, *n.comparators))
+                     if all(isinstance(op, (ast.Is, ast.IsNot)) for op in n.ops[max(0, i - 1):i + 1]))
+    receivers.update(n.comparators[-1] for n in owners if isinstance(n, ast.Compare) and isinstance(n.ops[-1], (ast.In, ast.NotIn)))
+    receivers.update(n.value for n in owners if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load))
+    receivers.update(t.value for n in owners if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Subscript) and literal_text(t.slice) is not None)
     seen, sites, deferred, calls = Counter(), [], [], {}
-    class_scopes, case_joins = {}, {}
-    arguments, bodies, callers = {}, {}, {}
+    class_scopes, case_joins, arguments, bodies, callers = {}, {}, {}, {}, {}
     for caller, names in references.items():
-        scopes = owners[caller]
-        for i, scope in enumerate(scopes[:-1]):
+        for i, scope in enumerate(owners[caller][:-1]):
             for name in names:
-                callers.setdefault((scope, name), []).extend(scopes[i+1:])
+                callers.setdefault((scope, name), []).extend(owners[caller][i+1:])
     generators = {scope[-1] for n, scope in owners.items() if isinstance(n, (ast.Yield, ast.YieldFrom))}
     torch_names = {"torch", *(a.asname for a in owners if isinstance(a, ast.alias) and a.name == "torch" and a.asname)}
 
+    def carries_row(node, target):
+        if node in scalar_inputs or getattr(node, "attr", None) in ("shape", "size", "ndim"):
+            return False
+        children = (node.value,) if isinstance(node, ast.Subscript) else ast.iter_child_nodes(node)
+        return node.id == target if isinstance(node, ast.Name) else any(carries_row(n, target) for n in children)
+
     def rows(sources):
         for source in sources:
-            if source.row:
-                yield Origin("", fields=source.row)
-            elif source.elements or source.fields:
+            if source.elements or source.fields:
                 yield from source.elements or frozenset().union(*source.fields)
             else:
-                yield Origin(source.text, (*source.indices, ast.Name("_")))
+                yield Origin("", fields=source.row) if source.row else Origin(source.text, (*source.indices, ast.Name("_")))
 
-    def conversion_input(value, inputs):
+    def converted(value, inputs, read):
         match value:
             case ast.Call(func=fn) if symbol(fn, inputs) & {"numpy.asarray", "torch.asarray"}:
-                return call_argument(value, 0, "a", "obj")
-            case ast.Call(func=ast.Attribute(value=owner, attr="clone" | "detach" | "copy" | "deepcopy" | "contiguous" |
-                                             "squeeze" | "reshape" | "astype" | "view" | "tolist" |
-                                             "cpu" | "numpy" | "float" | "to")):
-                free_function = value.args and (value.func.attr == "deepcopy" or ast.unparse(owner) in ("torch", "copy", "np", "numpy"))
-                return value.args[0] if free_function else owner
-        return None
+                if (item := call_argument(value, 0, "a", "obj")) is not None:
+                    return frozenset(origin for s in read(item) for origin in s.elements or (s,))
+            case ast.Call(func=ast.Name() as fn, args=[item, *_]) if symbol(fn, inputs) & {"copy", "deepcopy", "clone"}:
+                return copied(value, read(item))
+            case ast.Call(func=ast.Attribute(value=owner, attr=method)) if method in ARRAY_METHODS:
+                free = value.args and (method == "deepcopy" or ast.unparse(owner) in ("torch", "np", "numpy") or "copy" in symbol(owner, inputs))
+                sources = read(value.args[0] if free else owner)
+                return copied(value, sources) if method in ("copy", "deepcopy", "clone") else sources
 
-    def lookup_origins(receiver, mappings, key):
+    def lookup_origins(receiver, mappings, key, fallback=frozenset(), call=None):
         selected = project(mappings, key) or frozenset(s for s in mappings if BODIES.search(s.text) or COLUMNS.search(s.text))
+        if call and fallback and mappings and literal_text(key) is not None and all(
+                single_owner.get(s.mapping) and s.mapping not in escaped and all(isinstance(k, ast.Constant) for k in s.mapping.keys)
+                and not any((s.mapping.lineno, s.mapping.col_offset) < pos < (call.end_lineno, call.end_col_offset) for n, pos in effects.items() if n is not call)
+                and literal_text(key) not in dict(s.entries) for s in mappings):
+            selected = fallback
         if selected and all(s.text.endswith(".shape") for s in selected):
             return selected
         text = f"{ast.unparse(receiver)}[{ast.unparse(key)}]"
         return selected | {Origin(text)} if BODIES.search(text) or COLUMNS.search(text) else selected
 
-    def copied(origins):
-        return frozenset(replace(s, symbols=s.symbols - {TASK_TABLE} if s.symbols else s.symbols) for s in origins)
-
-    def converted(call, origins):
-        return copied(origins) if getattr(call.func, "attr", None) in ("copy", "deepcopy", "clone") else origins
+    def copied(call, origins):
+        return frozenset(replace(s, mapping=call if s.mapping and s.mapping not in escaped else s.mapping,
+                                 symbols=s.symbols - {TASK_TABLE} if s.symbols else s.symbols) for s in origins)
 
     def resolve(value, inputs, *, preserve=False):
+        if isinstance(value, ast.Call) and (modules := symbol(value, inputs)):
+            symbols = frozenset(Origin(m, symbols=frozenset({m})) for m in modules)
+            return symbols | origins_of(value, inputs, preserve=preserve) if getattr(value.func, "attr", None) == "get" else symbols
         sources = origins_of(value, inputs, preserve=preserve)
         if not isinstance(value, (ast.Name, ast.Attribute)):
             return sources
         resolved = set()
         for source in sources:
             scope = {value.id: (source,)} if isinstance(value, ast.Name) and value.id in inputs else inputs
-            symbols = symbol(value, scope)
-            if symbols and symbols != source.symbols:
-                source = replace(source, symbols=frozenset(symbols))
-            resolved.add(source)
+            symbols = frozenset(symbol(value, scope))
+            resolved.add(replace(source, symbols=symbols) if symbols and symbols != source.symbols else source)
         return frozenset(resolved)
 
     def origins_of(value, inputs, *, preserve):
-        if isinstance(value, ast.IfExp):
-            return resolve(value.body, inputs, preserve=preserve) | resolve(value.orelse, inputs, preserve=preserve)
-        name = ast.unparse(value) if preserve else ""
-        indices = ()
+        if isinstance(value, ast.IfExp) or isinstance(value, ast.BoolOp) and symbol(value, inputs):
+            return frozenset().union(*(resolve(v, inputs, preserve=preserve) for v in choices(value)))
+        name, indices = ast.unparse(value) if preserve else "", ()
         match value:
             case ast.Dict(keys=keys, values=values):
                 sources = (ast.unparse(v) for k, v in zip(keys, values) if k is None or isinstance(v, (ast.Attribute, ast.Subscript)))
                 origins = (s for key in sources for s in (texts(inputs, key) if key in inputs else (key,)))
-                entries = {k.value: resolve(v, inputs) for k, v in zip(keys, values)
-                           if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+                entries = tuple((k, resolve(v, inputs)) for k, v in literal_entries(value).items())
                 return frozenset({Origin(next((s for s in origins if BODY_LOOKUP.search(s)), "{}"),
-                                         mapping=value, entries=tuple(entries.items()))})
+                                         mapping=value, entries=entries)})
             case ast.Call(func=ast.Name(id="sorted"), args=[(ast.List() | ast.Tuple()) as seq], keywords=[]) if (
                     "sorted" not in inputs and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in seq.elts)):
                 return resolve(ast.List(sorted(seq.elts, key=lambda e: e.value), ast.Load()), inputs)
+            case ast.ListComp(elt=elt, generators=[ast.comprehension(target=ast.Name(id=target), iter=seq)]):
+                stream = frozenset(rows(resolve(seq, inputs, preserve=True)))
+                items = resolve(elt, inputs | {target: stream}, preserve=True)
+                extra = stream if Origin(ast.unparse(elt)) in items and carries_row(elt, target) else frozenset()
+                return frozenset({Origin("", elements=items | extra)})
             case ast.List() | ast.Tuple():
-                fields = tuple(resolve(v, inputs) for v in value.elts)
-                return frozenset({Origin("'arm'" if root_body(value, inputs) else "", fields=fields)})
+                return frozenset({Origin("'arm'" if root_body(value, inputs) else "", fields=tuple(resolve(v, inputs) for v in value.elts))})
             case ast.Call(func=ast.Name(id="zip" | "enumerate" as func), args=streams) if streams:
                 data = streams if func == "zip" else streams[:1]
                 row = tuple(frozenset(rows(resolve(stream, inputs, preserve=True))) for stream in data)
-                if func == "enumerate":
-                    row = (frozenset({Origin("")}), *row)
-                return frozenset({Origin("", row=row)})
-            case ast.Call() if (modules := symbol(value, inputs)):
-                return frozenset(Origin(m, symbols=frozenset({m})) for m in modules)
+                return frozenset({Origin("", row=row if func == "zip" else (frozenset({Origin("")}), *row))})
             case ast.Call(func=ast.Name(id=fn)) if any(s.definition in generators for s in inputs.get(fn, ())):
                 return frozenset(Origin(fn + "()", iterator=s.definition) for s in inputs[fn] if s.definition in generators)
             case (ast.Subscript(value=obj, slice=key) |
@@ -746,29 +785,23 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
                 name = ast.unparse(value)
                 _, indices = split_index(value)
             case ast.Call(func=ast.Name(id="reversed" | "iter" | "list" | "tuple"), args=[items]):
-                return copied(resolve(items, inputs, preserve=True))
+                return copied(value, resolve(items, inputs, preserve=True))
             case ast.Call(func=fn) if "unbind" in symbol(fn, inputs):
                 if isinstance(fn, ast.Attribute) and ast.unparse(fn.value) not in torch_names:
                     return resolve(fn.value, inputs, preserve=True)
-                item = call_argument(value, 0, "input")
-                if item is not None:
+                if (item := call_argument(value, 0, "input")) is not None:
                     return resolve(item, inputs, preserve=True)
-            case ast.Call(func=ast.Name() as fn, args=[item, *_]) if symbol(fn, inputs) & {"copy", "deepcopy", "clone"}:
-                return copied(resolve(item, inputs, preserve=True))
-            case ast.Call() if (item := conversion_input(value, inputs)) is not None:
-                return converted(value, resolve(item, inputs, preserve=True))
-            case ast.Call(func=ast.Attribute(value=obj, attr="get"), args=[(ast.Constant() | ast.JoinedStr()) as key, *default]):
+            case ast.Call() if (result := converted(value, inputs, lambda arg: resolve(arg, inputs, preserve=True))) is not None:
+                return result
+            case ast.Call(func=ast.Attribute(value=obj, attr="get"), args=[key, *default]) if isinstance(key, ast.Constant) or string_key(key):
                 name = f"[{ast.unparse(key)}]"
                 mappings = inputs.get(obj.id, ()) if isinstance(obj, ast.Name) else resolve(obj, inputs)
-                selected = lookup_origins(obj, mappings, key)
-                if default and (not mappings or any(literal_text(key) not in dict(s.entries) for s in mappings)):
-                    fallback = resolve(default[0], inputs)
-                    if configuration(obj, inputs):
-                        name = ast.unparse(obj) + name
-                        fallback = frozenset(replace(s, text=name, mapping=None) if s.mapping else s for s in fallback)
+                fallback = resolve(default[0], inputs) if default and may_miss(mappings, key) else frozenset()
+                if fallback and configuration(obj, inputs):
+                    name = ast.unparse(obj) + name
+                    fallback = frozenset(replace(s, text=name, mapping=None) if s.mapping else s for s in fallback)
+                if (selected := lookup_origins(obj, mappings, key, fallback, value)) or fallback:
                     return fallback | (selected or frozenset({Origin(name)}))
-                if selected:
-                    return selected
         outer = value.slice if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Tuple) else None
         root = re.match(r"^\w+", name)
         if root and root[0] in inputs and not (BODIES.search(name) or COLUMNS.search(name)):
@@ -786,11 +819,11 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
                 for s in sources:
                     if not s.fields:
                         vector = (BODIES.search(s.text) or COLUMNS.search(s.text)) and not re.search(r"\.shape(?:\[|$)", s.text)
-                        if i == star and vector and not s.has_rows():
+                        has_rows = s.outer_tuple is not None and sum(isinstance(k, ast.Slice) for k in s.outer_tuple.elts) >= 2
+                        if i == star and vector and not has_rows:
                             values.add(s)
                             continue
-                        iterable = s.row or s.elements or vector
-                        items = frozenset(rows((s,))) if iterable else frozenset()
+                        items = frozenset(rows((s,))) if s.row or s.elements or vector else frozenset()
                         values.update((Origin("", elements=items),) if i == star else items)
                     elif i == star:
                         values.add(Origin("", fields=s.fields[i:i + 1 + len(s.fields) - len(parts)]))
@@ -801,45 +834,43 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
                 bind(part.value if i == star else part, frozenset(values) or frozenset({Origin("")}), aliases)
         elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
             if (key := literal_text(target.slice)) is not None:
-                changes = {}
                 name = target.value.id
-                for origin in aliases.setdefault(name, frozenset({Origin(name)})):
-                    if not (origin.fields or origin.row or origin.elements or origin.definition or origin.iterator):
-                        entries = dict(origin.entries) | {key: sources}
-                        changes[id(origin)] = replace(origin, entries=tuple(entries.items()))
-                if changes:
-                    for name, origins in aliases.items():
-                        aliases[name] = frozenset(changes.get(id(s), s) for s in origins)
+                changes = {id(s): replace(s, entries=tuple((dict(s.entries) | {key: sources}).items()))
+                           for s in aliases.setdefault(name, frozenset({Origin(name)}))
+                           if not (s.fields or s.row or s.elements or s.definition or s.iterator)}
+                for name, origins in aliases.items() if changes else ():
+                    aliases[name] = frozenset(changes.get(id(s), s) for s in origins)
         elif isinstance(target, (ast.Name, ast.Attribute)):
             name = ast.unparse(target)
             for key in tuple(aliases):
                 if key.startswith(name + "."):
                     del aliases[key]
-            aliases[name] = frozenset(s.bound_to(name) for s in sources)
+            aliases[name] = frozenset(s if s.mapping in single_owner else s.bound_to(name) for s in sources)
+            if (owners.get(target, (tree,))[-1], name) in callers:
+                escaped.update(s.mapping for s in sources if s.mapping)
             for source in sources:
                 if (fn := source.definition) is not None and name != fn.name:
                     owner = owners[fn][-2]
                     callers.setdefault((owner, fn.name), []).extend(callers.get((owner, name), ()))
+
+    def record_escape(node, aliases):
+        if isinstance(node, ast.Name) and node not in receivers:
+            escaped.update(s.mapping for s in aliases.get(node.id, ()) if s.mapping)
 
     def carry(loop, aliases):
         repeats = itertools.count()
         match loop:
             case ast.For(iter=ast.List(elts=items) | ast.Tuple(elts=items)) if not any(isinstance(i, ast.Starred) for i in items):
                 repeats = items[1:]
-            case ast.For(iter=ast.Call(func=ast.Name(id="range"), args=args)) if "range" not in aliases:
-                if 1 <= len(args) <= 3 and all(number(arg, (int,)) for arg in args):
-                    bounds = tuple(map(ast.literal_eval, args))
-                    if len(bounds) < 3 or bounds[2]:
-                        repeats = range(*bounds)[1:]
-        target_names = set() if isinstance(loop, ast.While) else {
-            n.id for n in ast.walk(loop.target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
-        }
+            case ast.For(iter=it) if "range" not in aliases and (bounds := ranges.get(it)) and (len(bounds) < 3 or bounds[2]):
+                repeats = range(*bounds)[1:]
+        target_names = {n.id for n in ast.walk(loop.target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} if not isinstance(loop, ast.While) else set()
 
         def carried_sources(value, state):
-            if (item := conversion_input(value, state)) is not None:
-                return converted(value, carried_sources(item, state))
-            if isinstance(value, ast.IfExp):
-                return carried_sources(value.body, state) | carried_sources(value.orelse, state)
+            if (result := converted(value, state, lambda arg: carried_sources(arg, state))) is not None:
+                return result
+            if isinstance(value, ast.IfExp) or isinstance(value, ast.BoolOp) and symbol(value, state):
+                return frozenset().union(*(carried_sources(v, state) for v in choices(value)))
             if isinstance(value, (ast.List, ast.Tuple)) and not any(isinstance(v, ast.Starred) for v in value.elts):
                 fields = tuple(carried_sources(v, state) for v in value.elts)
                 if not any(s.fields or s.entries for field in fields for s in field):
@@ -856,10 +887,8 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
             match value:
                 case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="get"), args=[key, *default]) if string_key(key):
                     origins = state.get(name, ())
-                    selected = lookup_origins(value.func.value, origins, key)
-                    if default and (not origins or any(literal_text(key) not in dict(s.entries) for s in origins)):
-                        return selected | carried_sources(default[0], state)
-                    return selected
+                    fallback = carried_sources(default[0], state) if default and may_miss(origins, key) else frozenset()
+                    return fallback | lookup_origins(value.func.value, origins, key, fallback, value)
             if isinstance(value, (ast.Attribute, ast.Call)):
                 key = ast.unparse(value) if isinstance(value, ast.Attribute) else ""
                 return state.get(key, frozenset({Origin(key, symbols=frozenset(symbol(value, state)))}))
@@ -867,11 +896,15 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
 
         def transfer(statements, state):
             for stmt in statements:
-                if isinstance(stmt, ast.Continue):
-                    join(next_state, state)
+                if isinstance(stmt, (ast.Continue, ast.Break, ast.Return, ast.Raise)):
+                    if isinstance(stmt, ast.Continue):
+                        join(next_state, state)
                     return None
-                if isinstance(stmt, (ast.Break, ast.Return, ast.Raise)):
-                    return None
+                for target in ast.walk(stmt.test if isinstance(stmt, ast.If) else stmt):
+                    record_escape(target, state)
+                    receiver = target.func.value if isinstance(target, ast.Call) and isinstance(target.func, ast.Attribute) else None
+                    if target in effects and not (isinstance(receiver, ast.Name) and state.get(receiver.id) and all(s.mapping for s in state[receiver.id])):
+                        escaped.update(single_owner)
                 if isinstance(stmt, (ast.Import, ast.ImportFrom)):
                     visit(stmt, state)
                 elif isinstance(stmt, ast.If):
@@ -887,11 +920,10 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
                     for target in targets:
                         if isinstance(target, ast.Name):
                             state[target.id] = sources
-                        elif isinstance(target, ast.Subscript) and not any(s.entries for s in sources):
+                        elif (isinstance(target, ast.Subscript) and not any(s.entries for s in sources) or
+                              isinstance(target, (ast.List, ast.Tuple)) and sources and all(s.fields for s in sources)
+                              and all(isinstance(t, ast.Name) for t in target.elts)):
                             bind(target, sources, state)
-                        elif isinstance(target, (ast.List, ast.Tuple)) and sources and all(s.fields for s in sources):
-                            if all(isinstance(t, ast.Name) for t in target.elts):
-                                bind(target, sources, state)
             return state
 
         for _ in repeats:
@@ -905,8 +937,7 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
             aliases.update(next_state)
 
     def analyze(node):
-        if node in bodies:
-            visit_body = bodies.pop(node)
+        if (visit_body := bodies.pop(node, None)) is not None:
             for caller in callers.get((owners[node][-2], getattr(node, "name", None)), ()):
                 analyze(caller)
             visit_body()
@@ -955,7 +986,7 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
             if not isinstance(node, ast.Lambda):
                 calls[node] = snapshots
                 arguments[node] = defaults
-                aliases[function] = frozenset({Origin(function, definition=node)})
+                aliases[function] = frozenset({Origin(function, definition=node, symbols=FUNCTIONS.get((path, function), frozenset()))})
             closure, schedule = class_scopes.get(owner, (aliases, pending))
 
             def visit_body():
@@ -1035,19 +1066,13 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
         ignore_width |= isinstance(node, ast.keyword) and node.arg in ("num_envs", "figsize", "eef_subtask_constraint_tuple")
         ignore_width |= isinstance(parent, ast.Slice) and parent.upper is node and ast.unparse(parent) == "3:7"
         symbols = symbol(node, aliases)
-        if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            changes_table = TASK_TABLE in symbol(node.value, aliases)
-        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            changes_table = TASK_TABLE in symbols
-        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr):
-            changes_table = TASK_TABLE in symbol(node.target, aliases)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in (
-                "update", "clear", "pop", "popitem", "setdefault", "__setitem__", "__delitem__", "__ior__"):
-            changes_table = TASK_TABLE in symbol(node.func.value, aliases)
-        else:
-            changes_table = False
-        if changes_table:
-            raise AssertionError(f"{path}:{node.lineno} review the task table change {ast.unparse(node)}")
+        record_escape(node, aliases)
+        match node:
+            case (ast.Subscript(value=obj, ctx=ast.Store() | ast.Del()) | ast.AugAssign(target=obj, op=ast.BitOr()) |
+                  (ast.Attribute(ctx=ast.Store() | ast.Del()) as obj) |
+                  ast.Call(func=ast.Attribute(value=obj, attr="update" | "clear" | "pop" | "popitem" | "setdefault" |
+                                              "__setitem__" | "__delitem__" | "__ior__"))) if TASK_TABLE in symbol(obj, aliases):
+                raise AssertionError(f"{path}:{node.lineno} review the task table change {ast.unparse(node)}")
         loaders = symbols & LOADERS
         if loaders and not isinstance(getattr(node, "ctx", None), ast.Store):
             if isinstance(parent, ast.Call) and parent.func is node:
@@ -1148,6 +1173,8 @@ def scan(path, source, reviews=REVIEWS, *, exports=None, packages=()):
             sources = resolve(node.value, aliases)
             for target in targets:
                 bind(target, sources, aliases)
+            if isinstance(node.value, ast.Dict):
+                single_owner[node.value] = len(targets) == 1 and isinstance(targets[0], ast.Name)
 
     visit(tree, {name: frozenset({Origin(name)}) for name in ("__import__", "exec", "eval", "getattr", "vars")})
     for visit_body in deferred:
@@ -1168,6 +1195,12 @@ class RobotNamesTest(unittest.TestCase):
         reexport = "from .source import launch as invoke"
         call = "from scripts.shim import launch\nlaunch('check_yam_a.py')"
         for shim, caller in (
+            *(("", f"class Mod:\n from {loader} as load\nMod.load('scripts.checks.check_yam_a')")
+              for loader in ("importlib import import_module", "builtins import __import__")),
+            ("", "import scripts.source as src\nm = None or src\nm.launch('check_yam_a.py')"),
+            ("", "import scripts.source as src\n(None or src).launch('check_yam_a.py')"),
+            ("import runpy\nbackend = None\nlaunch = (backend or runpy).run_path", call),
+            ("import scripts.source\nimport importlib\nm = importlib.import_module('scripts')\nlaunch = m.source.launch", call),
             ("match mode:\n case _: from runpy import run_path as launch", call),
             ("import runpy as rp", "from scripts.shim import rp\nfrom operator import attrgetter\nattrgetter(field)(rp)(path)"),
             ("try: from .source import launch\nexcept ImportError: from scripts.source import launch", "from scripts.shim import launch\nlaunch(path)"),
@@ -1205,6 +1238,19 @@ class RobotNamesTest(unittest.TestCase):
                 scan_sources(sources, {path for path in sources if shared(path, sources)})
 
     def test_reexported_loader(self):
+        bridge = "from importlib import import_module as load"
+        sources = {"scripts/shim.py": "from scripts.bridge import load\nlaunch = load('scripts.source').launch",
+                   "scripts/source.py": "from runpy import run_path as launch",
+                   "scripts/caller.py": "from scripts.shim import launch\nlaunch('scripts/checks/check_yam_probe.py')"}
+        nested = "from scripts.bridge import load\nlaunch = load('scripts.bridge2').load('scripts.source').launch"
+        module = "from scripts.bridge import api\nlaunch = api.import_module('scripts.source').launch"
+        relay = "from scripts.relay import b\nlaunch = b.load('scripts.source').launch"
+        for extra in ({"scripts/bridge.py": bridge, "scripts/relay.py": "import scripts.bridge as b", "scripts/shim.py": relay},
+                      {"scripts/bridge.py": bridge}, {"scripts/bridge.py": "import importlib as api", "scripts/shim.py": module},
+                      {"scripts/bridge.py": bridge, "scripts/bridge2.py": bridge, "scripts/shim.py": nested}):
+            with self.subTest(extra=extra), self.assertRaisesRegex(AssertionError, "scripts/caller.py.*unreviewed"):
+                scan_sources({**sources, **extra})
+        self.assertFalse(scan_sources({**sources, "scripts/bridge.py": bridge + "\ndef load(name): return local"}))
         sources = {
             "scripts/local_shim.py": "from runpy import run_path as launch",
             "scripts/other.py": "from builtins import print as launch",
@@ -1297,10 +1343,12 @@ class RobotNamesTest(unittest.TestCase):
 
     def test_fixed_lookups(self):
         for source in (
+            *(f"{obj} = {{'arm': robot.bodies[0]}}\ncfg = {obj}\ncfg['arm']" for obj in ("bodies", "frames")),
             "def take(gripper_action_dict):\n v = gripper_action_dict.get('target', zeros)\n return v.flatten()[:1]",
             "def take(actions):\n v = labels\n for _ in range(2):\n  v[:, 2]\n  v = actions['policy']",
             *(f"actions = {{'policy': data}}\nv = {lookup}\nv[:, 2]" for lookup in (
                 "actions['policy']", "actions.get('policy')", "actions['policy'].copy()")),
+            "actions = {'meta': labels}\nx = actions\nv = x['meta']\nv[:, 2]",
             "actions = {'policy': data}\nv = labels\nfor _ in range(2):\n v[:, 2]\n v = actions['policy']",
             "batch = {'policy': actions}\nv = labels\nfor _ in range(2):\n v[:, 2]\n other = batch.copy()\n"
             " other['policy'] = labels\n v = batch['policy']",
@@ -1470,8 +1518,7 @@ class RobotNamesTest(unittest.TestCase):
             "def outer():\n class C:\n  def f(self): return x[3]\n x = actions",
             "import copy\nv = copy.deepcopy(actions)\nv[:, 2]", "v = actions.contiguous()\nv[:, 2]",
         ):
-            with self.subTest(source=source):
-                self.assertTrue(scan("scripts/test.py", source))
+            self.assertTrue(scan("scripts/test.py", source), source)
 
     def test_allowed_lookups(self):
         for source in (
@@ -1576,8 +1623,7 @@ class RobotNamesTest(unittest.TestCase):
             "data = actions\nmatch choice:\n case 1: data = labels\n case _: data = obs\ndata[:, 2]",
             "import copy\nv = copy.deepcopy(labels)\nv[:, 2]", "v = labels.contiguous()\nv[:, 2]",
         ):
-            with self.subTest(source=source):
-                self.assertFalse(scan("scripts/test.py", source))
+            self.assertFalse(scan("scripts/test.py", source), source)
 
     def test_saved_loaders(self):
         path = "simscale/robot/robot.py"
@@ -1732,26 +1778,47 @@ class RobotNamesTest(unittest.TestCase):
                     scan_sources({**sources, path: f"{prefix}\n{write}"})
             self.assertNotIn(path, scan_sources({**sources, path: f"{prefix}\nentry = table['pot']"}))
         prefix = "from simscale.sysid import task_settings as ts\ndef change(tasks): tasks['pot'] = ('x', input(), 'Config')\n"
-        for call in ("change(ts.TASKS)", "change(tasks=ts.TASKS)"):
-            with self.subTest(call=call), self.assertRaisesRegex(AssertionError, "review the task table change"):
-                scan_sources({**sources, path: prefix + call})
-        self.assertNotIn(path, scan_sources({**sources, path: prefix + "change(ts.TASKS.copy())"}))
+        box = "from simscale.sysid import task_settings as ts\nbox = {'table': ts.TASKS, 'other': {}}\n"
+        default = "box.get('missing', ts.TASKS).clear()"
+        clone = box + "clone = box.copy()\n"
+        for source in (clone + "clone.get('table').clear()", clone + "clone.clear()\nclone.get('other', ts.TASKS).clear()",
+                       prefix + "change(ts.TASKS)", prefix + "change(tasks=ts.TASKS)",
+                       *(prefix + setup + "\ncfg = box\ncfg['t'] = ts.TASKS\nbox['t'].clear()" for setup in ("box = {}", "box = other = {}")),
+                       prefix + "box = {'ta' + 'ble': ts.TASKS}\nbox.get('table').clear()",
+                       box + "box.get('table').clear()", box + "box.get('ta' + 'ble').clear()",
+                       prefix + "{'table': ts.TASKS}.get('table').clear()", prefix + "box = {}\n" + default,
+                       prefix + "box = {'missing': {}}\nbox.clear()\n" + default):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "review the task table change"):
+                scan_sources({**sources, path: source})
+        for source in (prefix + "change(ts.TASKS.copy())", box + "box.get('other').clear()",
+                       *(clone + f"{a}.clear()\n{b}.get('other', ts.TASKS).clear()" for a, b in (("clone", "box"), ("box", "clone"))),
+                       *(prefix + "box = {'other': {}}\n" + read + "box.get('other', ts.TASKS).clear()"
+                         for read in (*(f"box.{method}()\n" for method in ("keys", "items", "values", "copy")),
+                                      "if box is not None: ", "if None is not box: ", "if None is not box is not other: ",
+                                      "len(box)\n", "if box: ", "if 'other' in box: ", "alias = box\n", "alias: dict = box\n", "box['extra'] = 1\n", "label = 'box'\n")),
+                       prefix + "box = {'missing': {}}\n" + default, "from simscale.datasets.hub import TASKS\nTASKS['pot'] = value"):
+            self.assertNotIn(path, scan_sources({**sources, path: source}), source)
         with self.assertRaisesRegex(AssertionError, "review the task table change"):
             scan(path, "from simscale.sysid.task_settings import TASKS\ndef change(q):\n table = q\n table.clear()\nchange(TASKS)")
-        unrelated = "from simscale.datasets.hub import TASKS\nTASKS['pot'] = value"
-        self.assertNotIn(path, scan_sources({**sources, path: unrelated}))
 
     def test_array_sources(self):
         path = "scripts/example.py"
         for expression in ("{v}[..., 2][mask]", "{v}[..., -1][mask]", "v = batch.get('policy')\nv[:, 2]",
-                           "rows = [0, 2, 3]\n{v}[rows, 2][mask]",
-                           "{v}[[0, 2, 3], 2][mask]", "batch['policy'].copy()[:, 2]", "batch.get('policy').copy()[:, 2]",
+                           *(f"{prefix}{{v}}[{key}, 2][mask]" for ids in ("[i for i in ids]", "[0, 2, 3]")
+                             for prefix, key in (("", ids), (f"rows = {ids}\n", "rows"))),
+                           "from copy import copy\nv = labels\nfor _ in range(2):\n result = v[:, 2]\n v = copy({v})",
+                           "import copy as cp\nv = labels\nfor _ in range(2):\n result = v[:, 2]\n v = cp.copy({v})",
+                           *(f"rows = [{expr} for r in {{v}}]\nfor row in rows: row[2]" for expr in ("r", "r.copy()", "2 * r", "2 * r.copy()", "-r.copy()", "f(r)", "torch.as_tensor(r)", "f(g(r))", "-r * 2", "abs(r[:])", "abs(r.mean(axis=0))")),
+                           "for i, row in zip(ids, [x for x in {v}]): row[2]", "v = {v}.copy('C')\nv[:, 2]", "v = batch.get(0, {v})\nv[:, 2]",
+                           "for row in [abs(r[:]) for r in {v}]: row[2]", "for row in [x for x in {v}]: row[2]", "v = {v}\nfor row in [x for x in v]: row[2]",
+                           "from simscale.sysid.task_settings import TASKS\nbox = {{'v': {v} if flag else TASKS}}\nv = box.get('v')\nif flag: v[:, 2]",
+                           "batch['policy'].copy()[:, 2]", "batch.get('policy').copy()[:, 2]",
+                           *(f"v = np.asarray([x for x in {{v}}])\nv[{key}]" for key in ("2", ":, 2")),
                            "v = n.asarray({v})\nv[:, 2]", "v = np.asarray(a={v})\nv[:, 2]", "v = convert({v})\nv[:, 2]"):
             for name in ("actions", "labels"):
                 source = ("import numpy as np\nimport numpy as n\nfrom numpy import asarray as convert\n"
                           f"batch = {{'policy': {name}}}\n{expression.format(v=name)}")
-                with self.subTest(source=source):
-                    self.assertEqual(bool(scan(path, source)), name == "actions")
+                self.assertEqual(bool(scan(path, source)), name == "actions", source)
         self.assertTrue(scan(path, "batch = {'policy': actions}\nbatch.get('policy')[:, 2]"))
         self.assertFalse(scan(path, "batch = {'policy': actions, 'meta': labels}\nbatch.get('meta')[:, 2]"))
 
@@ -1763,31 +1830,66 @@ class RobotNamesTest(unittest.TestCase):
                 scan(path, f"{load}\ntry: pass\nfinally:\n    {statement}\nload('scripts.checks.check_yam_demos')")
         self.assertFalse(scan(path, "from simscale.sysid.task_settings import TASKS\ntable = TASKS.copy()\ntable.clear()"))
         self.assertFalse(scan(path, "from simscale.sysid.task_settings import TASKS as table\ntable = {}\ntable.clear()"))
-        self.assertTrue(scan(path, "batch = {'meta': labels}\nv = batch.get('policy', actions)\nv[:, 2]"))
-        self.assertFalse(scan(path, "batch = {'meta': labels}\nv = batch.get('meta', actions)\nv[:, 2]"))
-        for source in ("actions[[0, 2, 3], i][mask]", "actions[0, 2][[i, j]]", "actions[[0, 1, 2]][1][j]",
+        for key in ("policy", "meta"):
+            self.assertEqual(bool(scan(path, f"batch = {{'meta': labels}}\nv = batch.get('{key}', actions)\nv[:, 2]")), key == "policy")
+        for write in ("box = {'a': {}}\nactions = box.get('a')\nbox.get('a').update(never=data)",
+                      "for _ in it: y = 0", "y = holder.x", "@fill\ndef g(): pass", "def fill():\n global actions\n actions = {'never': data}\nfill()",
+                      *(f"{fn}()['actions']['never'] = data" for fn in ("globals", "locals", "vars", "import builtins\nbuiltins.globals", "from builtins import globals as g\ng")),
+                      *(f"import sys\n{obj}['never'] = data" for obj in ("sys.modules[__name__].actions", "sys._getframe().f_globals['actions']")),
+                      *(f"import __main__ as me\n{obj}['never'] = data" for obj in ("me.actions", "getattr(me, 'actions')")),
+                      "from sys import modules\nmodules[__name__].__dict__['actions']['never'] = data",
+                      "import importlib\nimportlib.import_module('scripts.caller').actions['never'] = data",
+                      "actions = holder.data = {}\nholder.data.update(never=data)",
+                      "actions.update({'never': data})", "actions[key] = data", "a = actions\na['never'] = data",
+                      "def fill(): actions['never'] = data\nfill()", "h.d = actions\nh.d['never'] = data",
+                      "actions |= {'never': data}", "box = [actions]\nbox[0].update(never=data)",
+                      *(f"k = 'never'\ndef fill(d): d[k] = data\nfill({arg})" for arg in ("actions", "d=actions"))):
+            self.assertTrue(scan(path, f"actions = {{}}\n{write}\nv = actions.get('never', labels.shape)\nv[2]"), write)
+        self.assertTrue(scan(path, "def f():\n actions = {}\n def fill():\n  nonlocal actions\n  actions = {'never': data}\n"
+                                   " fill()\n v = actions.get('never', labels.shape)\n return v[2]\nf()"))
+        self.assertTrue(scan(path, "def fill(): globals()['actions']['never'] = data; return labels\nactions = {}\nv = actions.get('never', fill().shape)\nv[2]"))
+        self.assertTrue(scan(path, "actions = {key: data}\nv = actions.get('never', labels.shape)\nv[2]"))
+        for source in (*(f"actions = {{}}\nv = actions.get('never', labels.shape)\nv[2]{suffix}" for suffix in ("", "\nprint('actions')", "\ngetattr(obj, 'name')")),
+                       *(f"d = {{'meta': labels}}\n{read}\nv = d.get('meta', actions)\nv[:, 2]" for read in ("d['meta']", "len(d)")),
+                       "def other(): return actions\ndef f():\n actions = {}\n v = actions.get('never', labels.shape)\n return v[2]\nresult=f()",
+                       *(f"rows = [[0] * {n} for r in actions]\nfor row in rows: row[2]"
+                         for n in ("len(r)", "r.shape[0]", "r.size", "int(r.sum())")),
+                       "pairs = [(a, b) for a, b in zip(actions, labels)]\nfor p in pairs: p[1]",
+                       "rows = [labels[i] + 1 for i in range(len(actions))]\nfor row in rows: row[2]",
+                       "actions = {'policy': data}\nv = actions and labels\nv[:, 2]",
+                       "actions = {}\nv = labels.shape\nfor i in range(2):\n v[2]\n v = actions.get('never', labels.shape)",
+                       "rows = [i for i in ids]\nactions[rows, column][mask]", "actions[[i for i in ids], column][mask]",
+                       "actions[[0, 2, 3], i][mask]", "actions[0, 2][[i, j]]", "actions[[0, 1, 2]][1][j]",
                        "actions[..., i][mask]", "actions.shape[..., 2][mask]"):
             self.assertFalse(scan(path, source), source)
 
     def test_get_across_iterations(self):
         for value in ("actions", "labels"):
             source = f"batch = {{'policy': {value}}}\nv = labels\nfor i in range(2):\n v[:, 2]\n v = batch.get('policy')"
-            with self.subTest(value=value):
-                self.assertEqual(bool(scan("scripts/test.py", source)), value == "actions")
+            self.assertEqual(bool(scan("scripts/test.py", source)), value == "actions", source)
 
     def test_shadowed_converters(self):
         path = "scripts/example.py"
         for prefix in ("import numpy as np\nnp = other\n", "import other as np\n"):
-            with self.subTest(prefix=prefix):
-                self.assertFalse(scan(path, prefix + "v = np.asarray(actions)\nv[:, 2]"))
+            self.assertFalse(scan(path, prefix + "v = np.asarray(actions)\nv[:, 2]"), prefix)
+        self.assertFalse(scan(path, "from copy import copy\ndef copy(value): return labels\n"
+                                    "v = labels\nfor _ in range(2):\n v[:, 2]\n v = copy(actions)"))
         self.assertFalse(scan(path, "import numpy as np\ndef f(np):\n v = np.asarray(actions)\n v[:, 2]"))
 
     def test_get_loop_defaults(self):
         path = "scripts/example.py"
+        for loop in ("[(actions.get('x', labels.shape)[2], actions.update(x=data)) for _ in range(2)]",
+                     *(f"for _ in range(2):\n v = actions.get('x', labels.shape)\n {body}" for body in
+                       ("v[2]\n globals()['actions'].update(x=data)", "v[2]\n globals()['actions']['x'] = data",
+                        "v[2]\n actions['x'], = (data,)", "result = v[2]\n if actions.update(x=joint_pos): pass"))):
+            self.assertTrue(scan(path, "actions = {}\n" + loop), loop)
+        for count, target in ((1, "actions"), (2, "actions"), (2, "other")):
+            source = (f"actions = {{}}\nother = {{}}\nfor _ in range({count}):\n v = actions.get('x', labels.shape)\n"
+                      f" result = v[2]\n {target}.update({{'x': data}})")
+            self.assertEqual(bool(scan(path, source)), count == 2 and target == "actions", source)
         for key in ("actions", "metadata"):
             source = f"d = {{'{key}': data}}\nv = labels\nfor i in range(2):\n v[:, 2]\n v = d['{key}']"
-            with self.subTest(key=key):
-                self.assertEqual(bool(scan(path, source)), key == "actions")
+            self.assertEqual(bool(scan(path, source)), key == "actions", source)
         self.assertFalse(scan(path, "v = labels\nwhile flag:\n v = batch.get('policy', (v,))"))
         self.assertTrue(scan(path, "v = labels\nfor i in range(2):\n v[:, 2]\n v = batch.get('policy', actions)"))
         self.assertFalse(scan(path, "d = {'policy': labels}\nv = labels\nfor i in range(2):\n v[:, 2]\n v = d.get('policy', actions)"))
@@ -1796,11 +1898,9 @@ class RobotNamesTest(unittest.TestCase):
         path = "scripts/example.py"
         for prefix in ("batch = actions\n", "batch = state_history\n"):
             for access in ("batch.get('policy')[:, 2]", "v = batch.get('policy')\nv[:, 2]"):
-                with self.subTest(prefix=prefix, access=access):
-                    self.assertTrue(scan(path, prefix + access))
+                self.assertTrue(scan(path, prefix + access), prefix + access)
         for prefix in ("", "import torch\n", "import torch as t\ntorch = t\n"):
-            with self.subTest(prefix=prefix):
-                self.assertTrue(scan(path, prefix + "v = torch.asarray(actions)\nv[:, 2]"))
+            self.assertTrue(scan(path, prefix + "v = torch.asarray(actions)\nv[:, 2]"), prefix)
         self.assertFalse(scan(path, "batch = {'policy': labels}\nbatch.get('policy', actions)[:, 2]"))
 
     def test_changed_targets(self):
