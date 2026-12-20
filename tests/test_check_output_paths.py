@@ -107,6 +107,22 @@ class OutputPathTest(unittest.TestCase):
                     self.run_check(command, output, root)
                 self.assertTrue(output.is_dir())
 
+    def test_new_directory_returns_canonical_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            parent = root / "run"
+            self.assertTrue(parent.resolve().is_relative_to(root))
+            parent.mkdir()
+            alias = root / "alias"
+            self.assertTrue(alias.resolve().is_relative_to(root))
+            alias.symlink_to(parent, target_is_directory=True)
+            output = alias / "outputs"
+            expected = parent / "outputs"
+            self.assertTrue(output.resolve().is_relative_to(root))
+            self.assertFalse(output.exists())
+            self.assertEqual(check_common.create_output_dir(argparse.ArgumentParser(), output), expected)
+            self.assertTrue(expected.is_dir())
+
     def test_existing_directory(self):
         for command in COMMANDS:
             with self.subTest(command=command), tempfile.TemporaryDirectory() as temporary:

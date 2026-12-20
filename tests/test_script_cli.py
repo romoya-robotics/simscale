@@ -104,8 +104,8 @@ class Probe(Enum):
 
 
 def offline(root):
-    excluded = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "SIMSCALE_ROBOT_CONFIG")
-    env = {k: v for k, v in os.environ.items() if k not in excluded and not k.startswith("GIT_")}
+    excluded = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_WORKING_DIR", "SIMSCALE_ROBOT_CONFIG")
+    env = {k: v for k, v in os.environ.items() if k not in excluded and not k.startswith(("GIT_", "UV_PROJECT"))}
     return dict(env, UV_OFFLINE="1", HF_HUB_OFFLINE="1", TMPDIR=str(root), PYTHONHASHSEED="0", PYTHONNOUSERSITE="1",
                 COLUMNS="80", GIT_ALLOW_PROTOCOL="", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
@@ -149,6 +149,9 @@ def probe():
 
         def child(command, **kwargs):
             if command[0] == sys.executable and str(command[1]).endswith(".py"):
+                expected = [script] if script == f"scripts/{BENCHMARK}" else [script, "--output-dir", command[-1]]
+                if args == ["--repeat"] and (command[1:] != expected or str(command[-1]).startswith("-")):
+                    raise ValueError(f"Invalid repeat worker arguments for {script}: {command[1:]}")
                 print("CHILD", Path(command[1]).name, *command[2:])
                 status = next(statuses)
                 if status == 0 and "--output-dir" in command:
@@ -170,8 +173,7 @@ def checkouts():
         env = offline(folder)
         for path, commit in ((reference, REFERENCE), (reference / "pinned", PRODUCTION), (candidate / "pinned", PRODUCTION)):
             path.resolve().relative_to(folder)
-            subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", ROOT, path],
-                           env=dict(env, GIT_ALLOW_PROTOCOL="file"), check=True)
+            subprocess.run(["git", "clone", "-qn", "--shared", ROOT, path], env=dict(env, GIT_ALLOW_PROTOCOL="file"), check=True)
             path.resolve().relative_to(folder)
             subprocess.run(["git", "checkout", "--quiet", "--detach", commit], cwd=path, env=env, check=True)
         files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, env=env, text=True)
@@ -182,8 +184,7 @@ def checkouts():
         for root in reference, candidate:
             for project in (root, root / CONTROL):
                 (project / ".venv").resolve().relative_to(folder)
-                subprocess.run(["uv", "sync", "--locked", "--offline", "--quiet"],
-                               cwd=project, env=offline(root), check=True)
+                subprocess.run(["uv", "sync", "--locked", "--offline", "-q"], cwd=project, env=offline(root), check=True)
         yield reference, candidate
 
 
@@ -217,9 +218,8 @@ class ScriptCliTest(unittest.TestCase):
         return result.stdout.replace(str(root), "<checkout>")
 
     def test_help(self):
-        forms = (*((cmd.script,) for cmd in CASES), (REPLAY, "--write-golden"),
-                 *((HARDWARE, subcommand) for subcommand in SUBCOMMANDS))
-        for form in forms:
+        for form in (*((cmd.script,) for cmd in CASES), (REPLAY, "--write-golden"),
+                     *((HARDWARE, subcommand) for subcommand in SUBCOMMANDS)):
             with self.subTest(form=form):
                 before, after = (self.invoke(root, *form, "--help") for root in self.roots)
                 self.assertIn("usage:", before)
@@ -245,11 +245,13 @@ class ScriptCliTest(unittest.TestCase):
             self.invoke(root, HARDWARE, "inspect", "--json")
             self.invoke(root, "precompute_asset_sizes.py", status=1)
             self.invoke(root, "fit_sim_gains_isaaclab.py", "--output_dir", "out", status=2)
+            dataset = (root / "scripts/checks/data/golden/yam_replay.hdf5").resolve(strict=True)
+            for flags in ("--num_envs 3 --replay_mode action", "--batch_size 4 --state_render_only --diagnostics_only"):
+                self.invoke(root, "replay_data.py", "--dataset_file", dataset, *flags.split(), status=2)
             (root / "results/PutPotOnCooktop").resolve().relative_to(root)
             dry_runs.append(self.invoke(root, EVALUATE, *EVALUATION.split(), "--dry-run"))
-            target = root / "pinned/scripts/checks"
-            target.resolve().relative_to(root)
-            shutil.copytree(root / "scripts/checks", target)
+            target = (root / "pinned/scripts/checks").resolve().relative_to(root)
+            shutil.copytree(root / "scripts/checks", root / target)
             self.assertIn("CHILD", self.invoke(root, REPLAY, "--write-golden", mode=Probe.FAILED_WORKER, status=7))
             for command, status in (("demos", 7), ("mimic", 7), ("sysid", 1)):
                 script = f"checks/check_yam_{command}.py"
@@ -257,20 +259,18 @@ class ScriptCliTest(unittest.TestCase):
                 self.invoke(root, script, *flags, status=2)
                 self.assertIn("CHILD", self.invoke(root, script, mode=Probe.FAILED_WORKER, status=status))
             output_dir = (root / "eval-output").resolve().relative_to(root)
-            output = self.invoke(root, EVALUATE, *EVALUATION.split(), "--output-root", str(output_dir),
-                                 mode=Probe.FAILED_WORKER, status=1)
-            self.assertIn("CHILD", output)
+            self.assertIn("CHILD", self.invoke(root, EVALUATE, *EVALUATION.split(), "--output-root", str(output_dir),
+                                               mode=Probe.FAILED_WORKER, status=1))
             for cmd in CASES:
                 with self.subTest(root=root, script=cmd.script):
                     self.invoke(root, cmd.script, *cmd.required.split(), "--unknown-option", status=2)
             for script, *_ in OUTPUT_CHECKS:
                 with self.subTest(root=root, existing=script):
                     self.invoke(root, script, "--output-dir", "scripts", mode=Probe.EXISTING, status=1)
-            for script, *_ in (*OUTPUT_CHECKS, (BENCHMARK,), (BASELINE,)):
+            for script, failure in (*((name, 7) for name, *_ in OUTPUT_CHECKS), (BENCHMARK, 1), (BASELINE, 1)):
                 flags = ("--only", "check_yam_policy.py,check_yam_replay.py") if script == BASELINE else ("--repeat",)
                 for codes in (Probe.BOTH_SUCCEED, Probe.FIRST_FAILS, Probe.SECOND_FAILS):
                     with self.subTest(root=root, script=script, codes=codes):
-                        failure = 1 if script in (BASELINE, BENCHMARK) else 7
                         status = 0 if codes is Probe.BOTH_SUCCEED else failure
                         output = self.invoke(root, script, *flags, mode=codes, status=status)
                         if script == BASELINE:
