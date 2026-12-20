@@ -113,11 +113,7 @@ if __name__ == "__main__":
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     if args.write_golden:
         raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], "--headless"], args))
-    if args.output_dir is not None:
-        args.output_dir = args.output_dir.parent.resolve() / args.output_dir.name
-        if args.output_dir.is_relative_to(check_common.GOLDEN_DIR.resolve()):
-            parser.error(f"--output-dir must be outside the golden directory, found {args.output_dir}")
-        args.output_dir.mkdir(parents=True)
+    args.output_dir = check_common.create_output_dir(parser, args.output_dir)
 
     from simscale.envs.launcher import add_simulation_args, launch_app
 
