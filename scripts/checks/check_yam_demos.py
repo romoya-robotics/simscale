@@ -102,6 +102,7 @@ if __name__ == "__main__":
         "--output_root", str(export), "--assets_root_path", str(demo.source / "objects"),
         "--replay_mode", "action", "--save_lerobot", "--enable_gripper_clamp", "--device", "cpu", "--seed", "0",
         "--enable_cameras", "--camera_renderer", "isaac_rtx", "--camera_width", "64", "--camera_height", "48",
+        *check_common.golden_camera_args(),
         "--deterministic", "--discard_first_n_frames", "0", "--discard_last_n_frames", "0",
     ]
     spec = importlib.util.spec_from_file_location("replay_data", script)
