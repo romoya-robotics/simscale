@@ -93,6 +93,8 @@ def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
             operands.update((node.left, node.right))
         elif isinstance(node, ast.JoinedStr):
             expressions.add(node)
+        elif isinstance(node, ast.FormattedValue):
+            operands.add(node.value)
     built = set()
     pending: list[tuple[ast.expr, ast.expr | None]] = [(node, None) for node in expressions - operands]
     while pending:
@@ -102,7 +104,7 @@ def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
             pending.append((node.left, node.right))
         elif isinstance(node, ast.JoinedStr):
             pending.extend(zip(node.values, [*node.values[1:], following]))
-        elif isinstance(node, ast.FormattedValue) and isinstance(node.value, ast.Constant):
+        elif isinstance(node, ast.FormattedValue):
             pending.append((node.value, following))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             dynamic = following is not None and not isinstance(following, ast.Constant)
@@ -113,9 +115,14 @@ def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
 
 
 def _number(node: ast.expr) -> bool:
+    kinds = (int, float, complex)
+    match node:
+        case ast.BinOp(left, ast.Add() | ast.Sub(), ast.Constant(complex())):
+            node = left
+            kinds = (int, float)
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
         node = node.operand
-    return isinstance(node, ast.Constant) and type(node.value) in (int, float, complex)
+    return isinstance(node, ast.Constant) and type(node.value) in kinds
 
 
 def _module_width_exceptions(path: str, module: ast.Module) -> Iterator[ast.AST]:
@@ -125,7 +132,7 @@ def _module_width_exceptions(path: str, module: ast.Module) -> Iterator[ast.AST]
         match statement:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 continue
-            case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name)):
+            case ast.Assign([ast.Name(name)]) | ast.AnnAssign(ast.Name(name)) | ast.AugAssign(ast.Name(name)):
                 if (path, name) in NOT_WIDTHS and statement.value is not None:
                     yield from ast.walk(statement)
             case _:
@@ -163,6 +170,13 @@ def sites(
     hits = []
     arm_patterns = set()
     for node in nodes:
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in ARM_ATTRIBUTES:
+                    segment = StringIO(ast.get_source_segment(source, alias))
+                    name = next(tokenize.generate_tokens(segment.readline)).string
+                    hits.append(Site(path, alias.lineno, alias.col_offset, name, Reason.ATTRIBUTE))
+            continue
         if isinstance(node, ast.MatchClass):
             for name, pattern in zip(node.kwd_attrs, node.kwd_patterns, strict=True):
                 if name in ARM_ATTRIBUTES:

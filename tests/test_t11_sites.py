@@ -125,6 +125,7 @@ class SiteTest(unittest.TestCase):
             ('side + "_arm½"', 7, '"_arm½"'),
             ("f\"{side}{'_arm'}\"", 9, "'_arm'"),
             ("f\"{'joint'}{i}\"", 3, "'joint'"), ("f\"{'link_'}{i}\"", 3, "'link_'"),
+            ("f\"{f'joint'}{i}\"", 5, "joint"), ("f\"{prefix + 'link_'}{i}\"", 12, "'link_'"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(scan(path, source), (Site(path, 1, column, fragment, Reason.BUILT),))
@@ -145,6 +146,7 @@ class SiteTest(unittest.TestCase):
             '"_arm"', 'side + "_arms"', 'f"{side}_arm2"', 'side + "_armé"', 'prefix + "joint"',
             'f"{i}joint"', '"joint" + "s"', '"joint" * n', 'lookup("_arm") + key', 'f"{side}_arm²"',
             "f\"{lookup('_arm')}\"", "f\"{lookup('joint')}{i}\"", "f\"{'link_'}text{i}\"",
+            "f\"{lookup(f'joint')}{i}\"", "f\"{prefix + 'joint'}text{i}\"",
         ):
             self.assertEqual(scan("scripts/test.py", source), (), source)
 
@@ -158,6 +160,9 @@ class SiteTest(unittest.TestCase):
             ("simscale/sysid/numerics.py", "DAMPING_RETRIES"),
         ):
             self.assertFalse(scan(path, f"{name}: int = 6"))
+            self.assertEqual(scan(path, f"{name} += 6"), ())
+            local = f"def f(): {name} += 6"
+            self.assertEqual(scan(path, local), (Site(path, 1, len(local) - 1, "6", Reason.WIDTH),))
             with self.subTest(path=path):
                 source = f"{name}: Literal[6] = 6"
                 self.assertEqual(scan(path, source), ())
@@ -189,12 +194,13 @@ class SiteTest(unittest.TestCase):
         for width in (6, 7, 12, 13, 14):
             with self.subTest(width=width):
                 self.assertEqual(scan(path, str(width)), (Site(path, 1, 0, str(width), Reason.WIDTH),))
-                numbers = ", ".join(["-1.2", "+2", "3j"] + ["0"] * (width - 3))
+                numbers = ", ".join(["-1.2", "+2", "3j", "-1+2j", "2.5-3j"] + ["0"] * (width - 5))
                 for expr in (f"[{numbers}]", f"({numbers})", numbers):
                     self.assertEqual(scan(path, expr), (Site(path, 1, 0, expr, Reason.LITERAL),))
         for source in (
             "6.0", "7j", "15", "5", "8", "[0, 0, 0, 0, 0]", "(0, 0, 0, 0, 0, 0, 0, 0)",
             "[0, 0, 0, 0, 0, True]", "[0, 0, 0, 0, 0, n]", "v[0, 0, 0, 0, 0, :]",
+            "[0, 0, 0, 0, 0, 1+2]", "[0, 0, 0, 0, 0, 1j+2j]", "[0, 0, 0, 0, 0, True-2j]",
         ):
             self.assertFalse(scan(path, source), source)
 
@@ -289,6 +295,17 @@ class SiteTest(unittest.TestCase):
     def test_non_digit_numbers_are_boundaries(self):
         for source in ('"joint1½"', '"½joint1"', '"joint10/joint1"'):
             self.assertEqual(scan(SCRIPT, source), (Site(SCRIPT, 1, 0, source, Reason.NAME),))
+
+    def test_from_import_reads_attributes(self):
+        self.assertEqual(scan(SCRIPT, "from robot import left_arm as l, right_arm"), (
+            Site(SCRIPT, 1, 18, "left_arm", Reason.ATTRIBUTE), Site(SCRIPT, 1, 33, "right_arm", Reason.ATTRIBUTE),
+        ))
+        self.assertEqual(scan(SCRIPT, "from robot import other as left_arm\nimport right_arm"), ())
+        name = "\N{FULLWIDTH LATIN SMALL LETTER L}eft_arm"
+        source = f"from robot import ({name}\\\n as l, right_arm# comment\n as r)"
+        self.assertEqual(scan(SCRIPT, source), (
+            Site(SCRIPT, 1, 19, name, Reason.ATTRIBUTE), Site(SCRIPT, 2, 7, "right_arm", Reason.ATTRIBUTE),
+        ))
 
     def test_class_patterns_read_attributes(self):
         source = (
