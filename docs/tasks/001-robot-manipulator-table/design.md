@@ -190,6 +190,8 @@ Distinguish a missing proof from a proven safe use. When proof is missing, apply
 #### How T11 checks a target
 
 Follow each loader, loader module, specification and sysid task table through the bindings above. A matching method name alone does not identify a loader.
+For `exec_module`, check each possible receiver. If any receiver is unresolved, reject the call and report the missing receiver identity.
+Check the target of each known loader. A proven unrelated receiver contributes no loader target.
 
 | Value | Allowed use | Failure |
 | --- | --- | --- |
@@ -201,7 +203,7 @@ Verify the literal keys and entries and the assignment that supplies `stem` to t
 
 In 001.26, a checked loader can prove exclusion for a computed name. Verify that every path to the import validates the same name and rejects YAM checks. Reject missing or bypassed validation. Require a new review if the validation changes.
 
-If T11 cannot prove a use safe, reject it at the shared source location. Name the expression and the missing proof. This rule applies only to the protected values above. An unrelated recursive function needs no target proof.
+If T11 cannot prove a use safe, reject it at the shared source location. Name the expression and the missing proof. Apply this rule to the protected values above and to unresolved receivers of `exec_module`. An unrelated recursive function needs no target proof.
 
 #### The six site rules
 
@@ -516,6 +518,7 @@ Until 001.8 passes and merges, block 001.9 through 001.29.
 | 001.38.2 | Inherited methods resolve independently of unrelated methods with the same name. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_imports.py` |
 | 001.38.3 | Constructors resolve to their definitions. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_imports.py` |
 | 001.39.2 | A proven safe target succeeds. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
+| 001.39.3 | The scanner reports the unresolved receiver in the published `loader.exec_module(m)` fixture. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.40.2 | An unresolved target fails with the missing proof. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.40.3 | The scanner accepts the reviewed 001.26 loader fixture only when every path validates the imported name and excludes bare and qualified YAM checks. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.40.4 | The scanner rejects a checked loader when a reachable path imports a computed module name without validating it. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
@@ -545,10 +548,14 @@ Put the complete method mapping in the 001.8 activation PR.
 The human checks the mapping and changed expectations in 001.8.14.
 
 In 001.32, use the bindings to distinguish root body lookups from configuration keys.
+For 001.39.3, keep the published input unchanged. Check the report for the call expression and the unresolved receiver `loader`.
+Repeat the call with a known loader targeting a YAM check, then with an unrelated object defining the same method.
+Require a YAM target report for the known loader and no loader report for the unrelated object.
 In 001.40.1, include the validation in the loader review. Require exactly one matching entry for the computed load.
 Test an absent review and a changed validator against the original review. Require rejection in each case.
 For 001.40.3, include validators that permit a bare or qualified YAM check. Require the scanner to reject both fixtures.
-For each unsafe fixture in 001.40.3 through 001.40.5, supply a review entry matching its loader and validator. Assert that the diagnostic identifies the failing import and its specific validation error.
+For each unsafe fixture in 001.40.3 through 001.40.5, supply a review entry matching its loader and validator.
+Check the import expression and reason in each report. The validator permits a YAM name, a path skips validation, or the validated name differs from the imported name.
 In 001.34, when a write changes the source list, preserve saved selector values.
 In 001.41, compare the reviewed table, lookup and import with the definitions that reach each use.
 Model both controls on `resolve_task_settings` in `simscale/sysid/task_settings.py`. Keep the import expression unchanged.
@@ -636,7 +643,7 @@ When a provider edit makes an operation obsolete, update its mapping in `tests/t
 Show that the new operation checks the same behavior. Run the new operation in place of the obsolete one.
 Only items that list the live test can change this mapping.
 In 001.14 and 001.21, preserve the live operations and their review entries. Neither item edits the live test.
-In 001.26, remove both temporary exceptions. Test the original callers against the checked loader and reject attempts to bypass validation.
+In 001.26, remove both temporary exceptions. Map each original caller rejection to its corresponding rejection in 001.26.5. Add the accepted calls in 001.26.4 as separate controls.
 
 Use the [published regression suite](https://github.com/romoya-robotics/simscale/blob/c6d83a367a6b09c0df83a6e0628d132900cf3c77/tests/test_no_fixed_robot_names.py) as the baseline.
 Retain every input, including allowed cases and generated variants. Match each original test method to its successor in the activation PR.
@@ -1074,6 +1081,17 @@ Files:
 | 001.26.1 | The policy wrapper splits and joins YAM actions in the order of T4. | `uv run --locked python -m unittest discover -s tests -p test_policy_wrapper.py` |
 | 001.26.2 | The baseline passes with both temporary T11 exceptions removed. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
 | 001.26.3 | Policy and model loading reject YAM checks before execution and accept valid plugins. | `uv run --locked python -m unittest discover -s tests -p test_policy_wrapper.py` |
+| 001.26.4 | T11 accepts both original callers through the checked loader. | proposed `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.26.5 | For each caller, T11 reports an import reached without validation in a modified copy of the checked loader. | proposed `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.26.6 | Both replacement cases preserve the published caller checks. | human. A passing replacement can omit a check made by the original. Compare each original case with its replacement, including its caller, rejected import and reason. |
+
+In the live test, scan each published caller from `test_loader_chains` separately.
+For 001.26.4 and 001.26.5, trace each call from `scripts/caller.py` to the import in `protocol.py`.
+Require `load(target)` to resolve through `worker._factory`. Require `mod.create_policy(config=cfg)` to resolve through `yam_policy_wrapper.create_policy`.
+Check that the scanner resolves each link in that caller's path. Use the repository review entry for 001.26.4.
+For 001.26.5, change only the in-memory loader source to skip validation on the path that caller reaches.
+Give the modified loader its own matching review entry. Require the report to link the original call location to the import and identify the missing validation there.
+In the 001.26 PR, show both mappings and both reports for the comparison in 001.26.6.
 
 ### Work item 001.27 Delete `YamActionLayout`
 
