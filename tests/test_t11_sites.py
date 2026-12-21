@@ -123,8 +123,11 @@ class SiteTest(unittest.TestCase):
             ('side + "_arm" + "s"', 7, '"_arm"'), ('side + ("_arm" + "/path")', 8, '"_arm"'),
             ('"joint" + ("s" + str(i))', 0, '"joint"'),
             ('side + "_arm½"', 7, '"_arm½"'),
+            ("f\"{side}{'_arm'}\"", 9, "'_arm'"),
+            ("f\"{'joint'}{i}\"", 3, "'joint'"), ("f\"{'link_'}{i}\"", 3, "'link_'"),
         ):
-            self.assertEqual(scan(path, source), (Site(path, 1, column, fragment, Reason.BUILT),), source)
+            with self.subTest(source=source):
+                self.assertEqual(scan(path, source), (Site(path, 1, column, fragment, Reason.BUILT),))
 
     def test_each_name_fragment_and_reason(self):
         path = "scripts/test.py"
@@ -141,6 +144,7 @@ class SiteTest(unittest.TestCase):
         for source in (
             '"_arm"', 'side + "_arms"', 'f"{side}_arm2"', 'side + "_armé"', 'prefix + "joint"',
             'f"{i}joint"', '"joint" + "s"', '"joint" * n', 'lookup("_arm") + key', 'f"{side}_arm²"',
+            "f\"{lookup('_arm')}\"", "f\"{lookup('joint')}{i}\"", "f\"{'link_'}text{i}\"",
         ):
             self.assertEqual(scan("scripts/test.py", source), (), source)
 
@@ -154,6 +158,13 @@ class SiteTest(unittest.TestCase):
             ("simscale/sysid/numerics.py", "DAMPING_RETRIES"),
         ):
             self.assertFalse(scan(path, f"{name}: int = 6"))
+            with self.subTest(path=path):
+                source = f"{name}: Literal[6] = 6"
+                self.assertEqual(scan(path, source), ())
+                self.assertEqual(scan(SCRIPT, source), (
+                    Site(SCRIPT, 1, source.index("6"), "6", Reason.WIDTH),
+                    Site(SCRIPT, 1, source.rindex("6"), "6", Reason.WIDTH),
+                ))
             for prefix in ("class C: ", "obj.", "other = ", ""):
                 target = path if prefix else "scripts/test.py"
                 source = f"{prefix}{name} = 6"
@@ -294,6 +305,17 @@ class SiteTest(unittest.TestCase):
         for newline in ("\n", "\r", "\r\n"):
             self.assertEqual(scan(SCRIPT, source.replace("\n", newline)), expected, repr(newline))
         self.assertEqual(scan(SCRIPT, "Robot(left_arm=x, right_arm=y)"), ())
+
+    def test_class_pattern_at_python_nesting_limit(self):
+        nested = "[" * 199 + "_" + "]" * 199
+        source = f"match v:\n    case R(left_arm={nested}): pass"
+        self.assertEqual(scan(SCRIPT, source), (Site(SCRIPT, 2, 11, "left_arm", Reason.ATTRIBUTE),))
+        self.assertEqual(scan(SCRIPT, source.replace("left_arm", "other")), ())
+
+    def test_pattern_preserves_keyword_spelling_and_byte_column(self):
+        keyword = "\N{FULLWIDTH LATIN SMALL LETTER L}eft_arm"
+        source = f"match v:\n    case Ω(α=0, {keyword}  # ignored =\n           = (x)): pass"
+        self.assertEqual(scan(SCRIPT, source), (Site(SCRIPT, 2, 18, keyword, Reason.ATTRIBUTE),))
 
     def test_nested_class_continuation(self):
         source = (

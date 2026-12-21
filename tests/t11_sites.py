@@ -5,6 +5,7 @@ from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from io import StringIO
+from itertools import pairwise
 
 YAM_NAME = re.compile(
     r"(?:joint[1-6]|rootJoint_arm|link_[1-6]|camera_(?:mount|frame|d405)|"
@@ -65,25 +66,22 @@ def shared(path: str, tracked: Collection[str]) -> bool:
     return robot is None or f"simscale/configs/robot/{robot[1]}.yaml" not in tracked
 
 
-def _pattern_sites(path: str, source: str, node: ast.MatchClass) -> Iterator[Site]:
-    """MatchClass omits keyword positions. Parentheses preserve implicit line continuation in nested patterns."""
-    expression = ast.get_source_segment(source, node)
-    grouped = StringIO(f"(\n{expression}\n)", newline=None)
-    depth = 0
-    names = iter(node.kwd_attrs)
-    for token in tokenize.generate_tokens(grouped.readline):
-        if token.type == tokenize.NAME:
-            keyword = token
-        elif token.type == tokenize.OP:
-            if token.string in ("(", "[", "{"):
-                depth += 1
-            elif token.string in (")", "]", "}"):
-                depth -= 1
-            elif token.string == "=" and depth == 2 and next(names) in ARM_ATTRIBUTES:
-                line, offset = keyword.start
-                line -= 1
-                column = len(keyword.line[:offset].encode()) + (node.col_offset if line == 1 else 0)
-                yield Site(path, node.lineno + line - 1, column, keyword.string, Reason.ATTRIBUTE)
+def _position(token: tokenize.TokenInfo) -> tuple[int, int]:
+    line, offset = token.start
+    return line, len(token.line[:offset].encode())
+
+
+def _pattern_sites(path: str, source: str, values: set[tuple[int, int]]) -> Iterator[Site]:
+    """MatchClass omits keyword positions. The keyword precedes the last '=' before its value."""
+    tokens = tokenize.generate_tokens(StringIO(source, newline=None).readline)
+    significant = (t for t in tokens if t.type not in (tokenize.COMMENT, tokenize.NL))
+    keyword = None
+    for previous, token in pairwise(significant):
+        if token.type == tokenize.OP and token.string == "=":
+            keyword = previous
+        elif keyword is not None and _position(token) in values:
+            yield Site(path, *_position(keyword), keyword.string, Reason.ATTRIBUTE)
+            keyword = None
 
 
 def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
@@ -104,6 +102,8 @@ def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
             pending.append((node.left, node.right))
         elif isinstance(node, ast.JoinedStr):
             pending.extend(zip(node.values, [*node.values[1:], following]))
+        elif isinstance(node, ast.FormattedValue) and isinstance(node.value, ast.Constant):
+            pending.append((node.value, following))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             dynamic = following is not None and not isinstance(following, ast.Constant)
             arm = node.value.startswith("_arm") and _boundary(node.value[4:5])
@@ -127,7 +127,7 @@ def _module_width_exceptions(path: str, module: ast.Module) -> Iterator[ast.AST]
                 continue
             case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name)):
                 if (path, name) in NOT_WIDTHS and statement.value is not None:
-                    yield from ast.walk(statement.value)
+                    yield from ast.walk(statement)
             case _:
                 pending.extend(
                     child for child in ast.iter_child_nodes(statement)
@@ -161,9 +161,12 @@ def sites(
         node.slice: node for node in nodes if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Tuple)
     }
     hits = []
+    arm_patterns = set()
     for node in nodes:
-        if isinstance(node, ast.MatchClass) and ARM_ATTRIBUTES.intersection(node.kwd_attrs):
-            hits.extend(_pattern_sites(path, source, node))
+        if isinstance(node, ast.MatchClass):
+            for name, pattern in zip(node.kwd_attrs, node.kwd_patterns, strict=True):
+                if name in ARM_ATTRIBUTES:
+                    arm_patterns.add((pattern.lineno, pattern.col_offset))
             continue
         reasons = []
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -182,4 +185,6 @@ def sites(
             continue
         expression = ast.get_source_segment(source, node)
         hits.extend(Site(path, node.lineno, node.col_offset, expression, reason) for reason in reasons)
+    if arm_patterns:
+        hits.extend(_pattern_sites(path, source, arm_patterns))
     return tuple(sorted(hits, key=lambda site: (site.line, site.column)))
