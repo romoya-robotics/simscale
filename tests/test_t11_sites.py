@@ -142,6 +142,17 @@ class SiteTest(unittest.TestCase):
             self.assertEqual(scan(SCRIPT, source.replace("\n", newline)), expected, repr(newline))
         self.assertEqual(scan(SCRIPT, "Robot(left_arm=x, right_arm=y)"), ())
 
+    def test_class_pattern_at_python_nesting_limit(self):
+        nested = "[" * 199 + "_" + "]" * 199
+        source = f"match v:\n    case R(left_arm={nested}): pass"
+        self.assertEqual(scan(SCRIPT, source), (Site(SCRIPT, 2, 11, "left_arm", Reason.ATTRIBUTE),))
+        self.assertEqual(scan(SCRIPT, source.replace("left_arm", "other")), ())
+
+    def test_pattern_preserves_keyword_spelling_and_byte_column(self):
+        keyword = "\N{FULLWIDTH LATIN SMALL LETTER L}eft_arm"
+        source = f"match v:\n    case Ω(α=0, {keyword}  # ignored =\n           = (x)): pass"
+        self.assertEqual(scan(SCRIPT, source), (Site(SCRIPT, 2, 18, keyword, Reason.ATTRIBUTE),))
+
     def test_nested_class_continuation(self):
         source = (
             "match value:\n"
