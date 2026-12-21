@@ -135,9 +135,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         self._left_assist_released_for_handover = torch.zeros(
             num_envs, dtype=torch.bool, device=self.device
         )
-        self._prev_left_gripper_command = torch.full(
-            (num_envs,), self._gripper_specs[Side.LEFT].open_m, dtype=torch.float32, device=self.device
-        )
+        self._prev_left_gripper_command = self._gripper_position_m(Side.LEFT).clone()
 
         print(f"[INFO] HangMugOnTree Manager Environment initialized")
         _assist_desc = ", ".join(f"{n}:{type(a).__name__}" for n, a in self.grasp_assists.items()) or "none"
@@ -166,7 +164,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         self._stage3_anchor_mug_pos[env_ids] = 0.0
         self._right_grasp_seen_for_handover[env_ids] = False
         self._left_assist_released_for_handover[env_ids] = False
-        self._prev_left_gripper_command[env_ids] = self._gripper_specs[Side.LEFT].open_m
+        self._prev_left_gripper_command[env_ids] = self._gripper_position_m(Side.LEFT)[env_ids]
         for assist in self.grasp_assists.values():
             assist.reset(env_ids)
 
@@ -432,6 +430,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         # Clear latched stage flags only for the envs being reset (env_ids=None resets all).
         self.reset_success_check(env_ids)
         obs_dict, extras = super().reset(warm_up=warm_up, seed=seed, env_ids=env_ids, options=options)
+        self._prev_left_gripper_command[env_ids] = self._gripper_position_m(Side.LEFT)[env_ids]
         n_reset = self.num_envs if env_ids is None else len(env_ids)
         print(f"\033[93m[TASK PROGRESS] {n_reset} environment(s) reset: pick: False; handover: False; hang: False\033[0m")
         return obs_dict, extras

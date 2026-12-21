@@ -6,6 +6,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, nullcontext
 from pathlib import Path
+from unittest.mock import patch
 
 import check_common
 import numpy as np
@@ -22,6 +23,50 @@ ASSETS = (
     ("cooktop", "objects/Cooktop_eval/induction_cooktop_000000"),
 )
 ARMS = ("left_arm", "right_arm")
+
+
+def check_gripper_reset() -> None:
+    root = check_common.REPO_ROOT / "scripts/checks/data/demos/PutChargerInDrawer/human_source/objects"
+    assets = {"charger": str(root / "Charger/charger_000000"), "cabinet": str(root / "Cabinet/two_drawer_cabinet_000000")}
+    robot = {"gripper": {"left_finger_open_pos": 0.0, "left_finger_closed_pos": -0.0475, "right_finger_open_pos": -0.03}}
+
+    def task(overrides, noise=0.0):
+        return make_task_env(PutChargerInDrawerManagerEnvCfg, lambda cfg, **kw: cfg, env_name="PutChargerInDrawer-v0",
+                             assets_instance_paths=assets, mode="replay", device="cpu", seed=0, num_envs=2, config_overrides=overrides,
+                             init_joint_pos_randomization=noise, disable_default_recorder=True, observation_modalities=["proprioception"])
+
+    patched = task({"robot": {"gripper": {"right_finger_open_pos": -0.04}}})
+    patched.from_dict(migrate_robot_config({"_robot_spec": {"raw": robot}}))
+    np.testing.assert_equal(build_yam_articulation(patched._robot_spec).init_state.joint_pos["left_finger"], 0.0)
+    restored = task({"robot": {"gripper": {"right_finger_open_pos": -0.035}}})
+    saved = patched.to_dict()
+    del saved["cabinet_descriptor"]
+    restored.from_dict(migrate_robot_config(saved))
+    randomized = task({"robot": robot}, noise=0.01)
+    patched.scene.left_arm.init_state.joint_pos.update(left_finger=-0.02, right_finger=-0.02)
+    for cfg in (task({"robot": robot}), patched, restored, randomized):
+        with closing(PutChargerInDrawerManager(cfg)) as env:
+            check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
+            env.reset(seed=0, warm_up=cfg is not randomized)
+            if cfg is not randomized:
+                for name, open_m in zip(ARMS, (-0.02 if cfg is patched else 0.0, -0.03), strict=True):
+                    arm = env.scene[name]
+                    ids = [arm.joint_names.index(joint) for joint in ("left_finger", "right_finger")]
+                    np.testing.assert_array_equal(arm.data.joint_pos.torch[0, ids].tolist(), [np.float32(open_m)] * 2)
+            hold = YamActionLayout.hold_position(env)
+            close = hold.clone()
+            close[:, YamActionLayout.RIGHT_GRIPPER] = 0.0
+            contact = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+            with patch.object(env.robot, "is_grasping", return_value=(~contact, contact)), patch.object(
+                env.robot.right_arm, "grasped_body_index", return_value=torch.zeros_like(contact, dtype=torch.long)
+            ):
+                for action, engage in ((hold, True), (close, True), (hold, False), (close, True), (hold, False)):
+                    env.step(action)
+                    np.testing.assert_equal(env.grasp_assists["right_handle"].engaged.tolist(), [engage, engage])
+                env.reset(seed=0, env_ids=torch.tensor([0]))
+                hold[0] = YamActionLayout.hold_position(env)[0]
+                env.step(hold)
+                np.testing.assert_equal(env.grasp_assists["right_handle"].engaged.tolist(), [True, False])
 
 
 def capture(output: Path) -> None:
@@ -112,6 +157,11 @@ if __name__ == "__main__":
     try:
         from pxr import Usd, UsdGeom
 
+        from simscale.envs.tasks.put_charger_in_drawer_manager import PutChargerInDrawerManager
+        from simscale.envs.tasks.put_charger_in_drawer_manager_cfg import PutChargerInDrawerManagerEnvCfg
+        from simscale.envs.tasks.yam_bimanual_env import make_task_env
+        from simscale.robot.spec import migrate_robot_config
+        from simscale.robot.yam import YamActionLayout, build_yam_articulation
         from simscale.teleoperation.teleop_server import BimanualRPCServer
         from simscale.utils.task_creation import create_task_environment
 
@@ -121,6 +171,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temporary:
             output = args.output_dir or Path(temporary)
             capture(output)
+            check_gripper_reset()
             with nullcontext() if args.output_dir else check_common.golden_files(write=False):
                 exit_code = check_common.finish_outputs(OUTPUT_NAMES, output, args)
     finally:

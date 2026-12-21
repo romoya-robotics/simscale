@@ -137,12 +137,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         self.grasp_assists = build_grasp_assists(self, cfg.grasp_assist)
         for assist in self.grasp_assists.values():
             assist.reset()
-        self._prev_right_gripper_command = torch.full(
-            (self.num_envs,),
-            self._gripper_specs[Side.RIGHT].open_m,
-            dtype=torch.float32,
-            device=self.device,
-        )
+        self._prev_right_gripper_command = self._gripper_position_m(Side.RIGHT).clone()
         # Prevent a just-released runtime joint from re-engaging on residual contact. A later
         # closing command explicitly re-arms that environment for a retry.
         self._right_handle_fixed_joint_release_blocked = torch.zeros(
@@ -227,7 +222,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         for assist in getattr(self, "grasp_assists", {}).values():
             assist.reset(env_ids)
         if hasattr(self, "_prev_right_gripper_command"):
-            self._prev_right_gripper_command[env_ids] = self._gripper_specs[Side.RIGHT].open_m
+            self._prev_right_gripper_command[env_ids] = self._gripper_position_m(Side.RIGHT)[env_ids]
             self._right_handle_fixed_joint_release_blocked[env_ids] = False
         # Clear charger-Z history; the stability gate will re-arm once the buffer refills.
         self._charger_z_history[env_ids] = 0.0
@@ -535,6 +530,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         obs_dict, extras = super().reset(
             warm_up=warm_up, seed=seed, env_ids=env_ids, options=options
         )
+        self._prev_right_gripper_command[env_ids] = self._gripper_position_m(Side.RIGHT)[env_ids]
         print(
             f"\033[93m[TASK PROGRESS] All {self.num_envs} env(s) reset "
             f"(pick: False; open: False; place: False)\033[0m"

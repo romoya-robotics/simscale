@@ -291,6 +291,7 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
         product_layout=kwargs.pop("ovrtx_product_layout", None),
     )
     cfg.scene.build_from_spec(robot_spec, renderer_cfg=renderer_cfg)
+    cfg._gripper_defaults_m = tuple(robot_spec.finger_open(side.value) for side in Side)
     cfg.configure_finger_friction(robot_spec)
     cfg.configure_controller_randomization(robot_spec)
 
@@ -481,6 +482,14 @@ class YamBimanualEnv(ManipulationEnv):
         """
         robot_spec = deepcopy(getattr(cfg, "_robot_spec", ROBOT))
         self._gripper_specs = robot_spec.grippers_by_side()
+        stock = ROBOT.grippers_by_side()
+        previous = getattr(cfg, "_gripper_defaults_m", tuple(stock[side].open_m for side in Side))
+        for side, previous_m in zip(Side, previous, strict=True):
+            positions = getattr(cfg.scene, f"{side.value}_arm").init_state.joint_pos
+            for joint in (YamActionLayout.GRIPPER_DRIVE_JOINT, YamActionLayout.MIRROR_JOINT):
+                if positions.get(joint) in (previous_m, stock[side].open_m):
+                    positions[joint] = self._gripper_specs[side].open_m
+        cfg._gripper_defaults_m = tuple(self._gripper_specs[side].open_m for side in Side)
 
         # This env records via a custom ManualControlRecorderManager (manual save/discard),
         # so the cfg.recorders is withheld during super().__init__ (which would build its own
@@ -567,6 +576,10 @@ class YamBimanualEnv(ManipulationEnv):
         print(f"[INFO] - Recording enabled: {self.recorder_manager is not None}")
         print(f"[INFO] - Grasp detector initialized")
         print(f"[INFO] - Domain randomization: {self._domain_rand_manager.is_enabled if self._domain_rand_manager else False}")
+
+    def _gripper_position_m(self, side: Side) -> torch.Tensor:
+        arm = self.scene[f"{side.value}_arm"]
+        return arm.data.joint_pos.torch[:, arm.joint_names.index(YamActionLayout.GRIPPER_DRIVE_JOINT)]
 
     def step(self, actions):
         """Execute one simulation step.

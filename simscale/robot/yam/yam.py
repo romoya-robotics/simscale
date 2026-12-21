@@ -43,6 +43,7 @@ def build_yam_articulation(spec, side: str | None = None) -> ArticulationCfg:
         ArticulationCfg: A fresh single-arm config; callers ``.copy()`` per arm.
     """
     gains = spec.controller_gains(side)
+    open_m = spec.finger_open("left" if side is None else side)
 
     # Per-joint effort limits: DM4340 (j1-3) = 28 N·m, DM4310 (j4-6) = 10 N·m.
     EFFORT = {"joint1": 28.0, "joint2": 28.0, "joint3": 28.0,
@@ -101,8 +102,8 @@ def build_yam_articulation(spec, side: str | None = None) -> ArticulationCfg:
                 "joint4": 0.0,
                 "joint5": 0.0,
                 "joint6": 0.0,
-                "left_finger": -0.0475,
-                "right_finger": -0.0475,
+                "left_finger": open_m,
+                "right_finger": open_m,
             },
             pos=(0.0, 0.0, 0.0),
         ),
