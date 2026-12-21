@@ -1081,17 +1081,20 @@ Files:
 | 001.26.1 | The policy wrapper splits and joins YAM actions in the order of T4. | `uv run --locked python -m unittest discover -s tests -p test_policy_wrapper.py` |
 | 001.26.2 | The baseline passes with both temporary T11 exceptions removed. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
 | 001.26.3 | Policy and model loading reject YAM checks before execution and accept valid plugins. | `uv run --locked python -m unittest discover -s tests -p test_policy_wrapper.py` |
-| 001.26.4 | T11 accepts both original callers through the checked loader. | proposed `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
-| 001.26.5 | For each caller, T11 reports an import reached without validation in a modified copy of the checked loader. | proposed `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.26.4 | T11 accepts both published callers and the wrapper call with all required arguments through the checked loader. | proposed `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.26.5 | For each of the three callers, T11 reports an import reached without validation in a modified copy of the checked loader. | proposed `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.26.6 | Both replacement cases preserve the published caller checks. | human. A passing replacement can omit a check made by the original. Compare each original case with its replacement, including its caller, rejected import and reason. |
 
 In the live test, scan each published caller from `test_loader_chains` separately.
+Add `mod.create_policy(env=env, assets=assets, config=cfg)` as a separate caller for both 001.26.4 and 001.26.5.
+Keep `mod.create_policy(config=cfg)` in its published mapping to test static resolution.
+Bind all three arguments in the additional fixture. Give `cfg` a valid `MODULE:CLASS` model specification.
 For 001.26.4 and 001.26.5, trace each call from `scripts/caller.py` to the import in `protocol.py`.
-Require `load(target)` to resolve through `worker._factory`. Require `mod.create_policy(config=cfg)` to resolve through `yam_policy_wrapper.create_policy`.
+Require `load(target)` to resolve through `worker._factory`. Require both wrapper calls to resolve through `yam_policy_wrapper.create_policy`.
 Check that the scanner resolves each link in that caller's path. Use the repository review entry for 001.26.4.
 For 001.26.5, change only the in-memory loader source to skip validation on the path that caller reaches.
 Give the modified loader its own matching review entry. Require the report to link the original call location to the import and identify the missing validation there.
-In the 001.26 PR, show both mappings and both reports for the comparison in 001.26.6.
+In the 001.26 PR, show the mapping and report for each of the two published cases under 001.26.6.
 
 ### Work item 001.27 Delete `YamActionLayout`
 
