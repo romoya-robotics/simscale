@@ -110,6 +110,7 @@ class SiteTest(unittest.TestCase):
 
     def test_allowed_text_and_attributes(self):
         for source in (
+            '"joint7"', '"link_0"', '"joint[1-7]"', '"camera_d406"',
             '"joint10"', '"link_7"', '"joint0"', '"LeftArms"', '"1right_arm"', '"joint1é"',
             '"αlink_5"', '"joint1²"', 'b"joint1"', "left_arm = 1", "r.left_arm_cfg", "r.right_arms",
             "r.LeftArm", "# r.left_arm and joint1",
