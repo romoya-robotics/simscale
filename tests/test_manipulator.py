@@ -32,3 +32,17 @@ class ManipulatorTest(unittest.TestCase):
                 get_robot(overrides={"fingers": {"lf": {"keypoints": [[x, 0, 0] for x in xs]}}})
         with self.assertRaisesRegex(ValueError, "quaternion"):
             get_robot(overrides={"arms": {"right": {"quaternion": [2, 0, 0, 0]}}})
+
+    def test_invalid_prim_paths(self):
+        for bad in ("Left Arm", "1stArm", "Left.Arm"):
+            for patch in (
+                {"arms": {"left": {"prim_root": bad}}},
+                {"fingers": {"lf": {"path": f"arm/{bad}"}}},
+                {"cameras": {"left_wrist": {"prim_path": {"arm": "left", "path": f"arm/{bad}"}}}},
+                {"cameras": {"top": {"prim_path": f"{{ENV_REGEX_NS}}/{bad}"}}},
+                {"gripper": {"attach_link": f"arm/{bad}"}},
+                {"manipulators": {"left_arm": {"attach_body": bad}}},
+                {"manipulators": {"right_arm": {"eef_body": bad}}},
+            ):
+                with self.subTest(patch=patch), self.assertRaisesRegex(ValueError, bad):
+                    get_robot(overrides=patch)

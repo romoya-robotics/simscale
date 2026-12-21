@@ -108,6 +108,9 @@ def check_arm_routing() -> None:
             sensor = getattr(cfg.scene, f"{arm}_{key}_contact")
             if sensor.prim_path != f"{root}/arm/{link}":
                 raise check_common.CheckFailed(f"Wrong contact path for {arm} {key}: {sensor.prim_path}")
+    cfg.from_dict({"scene": {"left_arm_rf_contact": None}})
+    with np.testing.assert_raises_regex(ValueError, "left_arm_rf_contact"):
+        cfg.restore_robot_config(spec)
     swapped = {"left_arm": {"side": "right"}, "right_arm": {"side": "left"}}
     for invalid, pattern in (({"left_arm": rows["left_arm"]}, "RightArm"), (swapped, "left_arm.*right")):
         with np.testing.assert_raises_regex(ValueError, pattern):
@@ -116,6 +119,77 @@ def check_arm_routing() -> None:
     data["manipulators"]["other_arm"] = data["manipulators"].pop("left_arm")
     with np.testing.assert_raises_regex(ValueError, "other_arm"):
         cfg.scene.build_from_spec(RobotSpec("yam", data))
+
+
+def check_restored_calibration() -> None:
+    def fingers(keys):
+        return {arm: {"fingers": keys} for arm in ("left_arm", "right_arm")}
+
+    position_m = [0.12, 0.04, 1.66]
+    scene = {"left_arm": {"init_state": {"pos": [0.27, 0.305, 0.76]},
+                          "actuators": {"yam_joints": {"damping": {"joint1": 11.0}}}}}
+    keys = ["lf", "rf"]
+    for initial, final, separate in ((2, 2, False), (1, 2, False), (2, 1, False), (2, 1, True)):
+        robot = {"manipulators": fingers(keys[:final]), "grasp": {"check_pad": True},
+                 "arms": {"left": {"prim_root": "West", "position": [0.26, 0.305, 0.76]}, "right": {"prim_root": "East"}},
+                 "controller": {"joint1": {"damping": 5.0}, "joint2": {"damping": 8.0}},
+                 "controller_randomization": {"enabled": True, "kp_scale": [1.0, 1.0], "kd_scale": [0.9, 1.1]},
+                 "physics": {"disable_gravity": False}, "gripper": {"finger_friction": 1.5},
+                 "cameras": {"top": {"position": position_m, "intrinsics": {"fx": 480.0, "fy": 480.0}}}}
+        fresh = initial == final
+        override = robot if fresh else {"manipulators": fingers(keys[:initial]), "controller_randomization": {"enabled": final == 2}}
+        if final == 1:
+            override["arms"] = {"left": {"position": [0.27, 0.305, 0.76]}}
+            override["controller"] = {"joint1": {"damping": 11.0}}
+        cfg = make_task_env(PutPotOnCooktopManagerEnvCfg, lambda cfg, **kw: cfg, env_name="PutPotOnCooktop-v0",
+                            assets_instance_paths=pot_assets(), mode="replay", device="cpu", seed=0,
+                            init_joint_pos_randomization=0.0, disable_default_recorder=True,
+                            observation_modalities=["proprioception"], config_overrides={"robot": override})
+        if "__robot_defaults__" in cfg.to_dict():
+            raise check_common.CheckFailed("Task export includes the original robot calibration")
+        events = {"reset_left_arm_controller_gains": None}
+        if final == 2:
+            events["reset_right_arm_controller_gains"] = {"params": {"damping_distribution_params": [1.0, 1.0]}}
+        if initial == 1:
+            cfg.from_dict(migrate_robot_config({"scene": {"left_arm_lf_contact": {"max_contact_data_count_per_prim": 512}}}))
+        saved = {"scene": scene, "events": events}
+        if not fresh:
+            saved["_robot_spec"] = {"raw": robot}
+        if separate:
+            cfg.from_dict(migrate_robot_config({"_robot_spec": saved.pop("_robot_spec")}))
+        cfg.from_dict(migrate_robot_config(saved))
+        with closing(PutPotOnCooktopManager(cfg)) as env:
+            env.reset(seed=0)
+            if initial == 1:
+                limits = [env.scene[f"left_arm_{key}_contact"].cfg.max_contact_data_count_per_prim for key in keys]
+                np.testing.assert_equal(limits, [512, 256])
+            if cfg.events.reset_left_arm_controller_gains is not None:
+                raise check_common.CheckFailed("Restore re-enabled the left gain event")
+            params = cfg.events.reset_right_arm_controller_gains.params
+            np.testing.assert_equal(params["stiffness_distribution_params"], (1.0, 1.0))
+            np.testing.assert_equal(params["damping_distribution_params"], (1.0, 1.0) if final == 2 else (0.9, 1.1))
+            arm = env.scene["left_arm"]
+            np.testing.assert_array_equal(arm.data.root_link_pose_w.torch[0, :3].tolist(), np.float32([0.27, 0.305, 0.76]))
+            np.testing.assert_array_equal(arm.actuators["yam_joints"].damping[0, :2].tolist(), [11.0, 8.0])
+            stage = env.sim.stage
+            check_common.assert_layer_units(stage, Usd, UsdGeom)
+            camera = UsdGeom.Camera(stage.GetPrimAtPath(CAMERAS[0]))
+            np.testing.assert_equal(640 * camera.GetFocalLengthAttr().Get() / camera.GetHorizontalApertureAttr().Get(), 480)
+            actual_m = camera.ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()
+            np.testing.assert_array_equal(np.float32(actual_m), np.float32(position_m))
+            for side, root in (("left", "West"), ("right", "East")):
+                friction = getattr(cfg.events, f"reset_{side}_arm_finger_friction").params
+                np.testing.assert_equal((friction["static_friction"], friction["dynamic_friction"]), (1.5, 1.5))
+                bodies = Usd.PrimRange(stage.GetPrimAtPath(f"{SCENE}/{root}"))
+                gravity = [attr.Get() for body in bodies if (attr := body.GetAttribute("physxRigidBody:disableGravity"))]
+                if not gravity or any(value is not False for value in gravity):
+                    raise check_common.CheckFailed(f"Expected gravity on {root}, got disableGravity={gravity}")
+                for key in keys:
+                    name = f"{side}_arm_{key}_contact"
+                    if (name in env.scene.sensors) != (key in keys[:final]):
+                        raise check_common.CheckFailed(f"Unexpected sensors for {name}: {list(env.scene.sensors)}")
+                    if key in keys[:final] and env.scene[name].data.contact_pos_w is None:
+                        raise check_common.CheckFailed(f"Missing pad contact points on {name}")
 
 
 def check_restored_paths(robot, roots, *, swapped=False) -> None:
@@ -127,11 +201,15 @@ def check_restored_paths(robot, roots, *, swapped=False) -> None:
                         init_joint_pos_randomization=0.0, disable_default_recorder=True,
                         enable_camera_rendering=True, observation_modalities=["rgb"], camera_width=64, camera_height=48,
                         config_overrides={"robot": {"arms": arms}})
+    top_m = [0.125, 0.05, 1.625]
+    robot = {**robot, "cameras": {"top": {"position": top_m}}}
     cfg.from_dict(migrate_robot_config({"_robot_spec": {"raw": robot}}))
     with closing(PutPotOnCooktopManager(cfg)) as env:
         env.reset(seed=0)
         check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
         cameras = [env.scene[f"{name}_camera"] for name in ("top", "left_wrist", "right_wrist")]
+        top = UsdGeom.Camera(env.sim.stage.GetPrimAtPath(CAMERAS[0]))
+        np.testing.assert_array_equal(tuple(top.ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()), np.float32(top_m))
         before = [camera.frame.torch.item() for camera in cameras]
         targets = torch.cat([env.scene[arm].data.joint_pos.torch[:, :7] for arm in ("left_arm", "right_arm")], dim=1)
         with (patch.multiple(lerobot, create=True, omni=omni, get_eventdispatcher=get_eventdispatcher,
@@ -272,6 +350,7 @@ if __name__ == "__main__":
         from simscale.utils.task_creation import create_task_environment
         print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}\n[CHECK] GPU {torch.cuda.get_device_name(0)}")
         check_arm_routing()
+        check_restored_calibration()
         robot = {"arms": {"left": {"prim_root": "West"}, "right": {"prim_root": "East"}}}
         roots = (f"{SCENE}/West", f"{SCENE}/East")
         check_restored_paths(robot, roots)

@@ -101,6 +101,12 @@ def validated_name(field: str, value: str) -> str:
     return value
 
 
+def validated_prim_path(field: str, value: str) -> str:
+    if not isinstance(value, str) or not all(part.isidentifier() for part in value.split("/")):
+        raise ValueError(f"Invalid {field}: {value!r}")
+    return value
+
+
 def _vector(field: str, values: tuple[float, ...], size: int) -> None:
     if (not isinstance(values, tuple) or len(values) != size
             or any(type(v) not in (int, float) or not -float_info.max <= v <= float_info.max for v in values)):
@@ -115,7 +121,7 @@ class FingerSpec:
 
     def __post_init__(self) -> None:
         validated_name("key", self.key)
-        validated_name("path", self.path)
+        validated_prim_path("path", self.path)
         if not isinstance(self.keypoints_m, tuple) or len(self.keypoints_m) != 3:
             raise ValueError(f"Invalid keypoints_m: {self.keypoints_m!r}")
         for point in self.keypoints_m:
@@ -145,8 +151,12 @@ class Manipulator:
     home_rad: tuple[float, ...]
 
     def __post_init__(self) -> None:
-        for field in ("name", "articulation", "eef_body", "attach_body"):
+        for field in ("name", "articulation"):
             validated_name(field, getattr(self, field))
+        for field in ("eef_body", "attach_body"):
+            body = getattr(self, field)
+            if not isinstance(body, str) or not body.isidentifier():
+                raise ValueError(f"Invalid {field}: {body!r}")
         if not isinstance(self.side, Side):
             raise ValueError(f"Invalid side: {self.side!r}")
         if not isinstance(self.gripper, GripperSpec):
@@ -175,8 +185,9 @@ class ArticulationSpec:
     quaternion_wxyz: tuple[float, float, float, float]
 
     def __post_init__(self) -> None:
-        for field in ("name", "prim_root", "usd_path"):
+        for field in ("name", "usd_path"):
             validated_name(field, getattr(self, field))
+        validated_prim_path("prim_root", self.prim_root)
         _vector("position_m", self.position_m, 3)
         _vector("quaternion_wxyz", self.quaternion_wxyz, 4)
         if abs(math.hypot(*self.quaternion_wxyz) - 1.0) > float(np.finfo(np.float32).eps):

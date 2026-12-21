@@ -20,7 +20,10 @@ import numpy as np
 import yaml
 
 from simscale.configs.loader import deep_merge
-from simscale.robot.manipulator import ArticulationSpec, FingerSpec, GripperSpec, Manipulator, Side, gripper_endpoint_m, validated_name
+from simscale.robot.manipulator import (
+    ArticulationSpec, FingerSpec, GripperSpec, Manipulator, Side,
+    gripper_endpoint_m, validated_name, validated_prim_path,
+)
 
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
 
@@ -78,12 +81,41 @@ def _normalize_raw(raw: dict) -> None:
             arm = validated_name("camera arm", mount["arm"])
             if "}" in arm:
                 raise ValueError(f"Invalid camera arm: {arm!r}")
-            path = validated_name("camera path", mount["path"])
+            path = validated_prim_path("camera path", mount["path"])
             camera["prim_path"] = f"{{ARM:{arm}}}/{path}"
 
 
+def _has_fields(value: object, template: object) -> bool:
+    if not isinstance(template, dict):
+        return True
+    return isinstance(value, dict) and all(
+        key in value and _has_fields(value[key], field) for key, field in template.items()
+    )
+
+
+def _pre_table_yam(name: str | None, raw: dict) -> bool:
+    arms = raw.get("arms")
+    return (name == "yam" and {"fingers", "cameras"} <= raw.keys()
+            and not {"usd_dir", "manipulators"}.intersection(raw)
+            and isinstance(arms, dict) and arms.keys() == {"left", "right"}
+            and all(isinstance(arm, dict) and "name" not in arm for arm in arms.values()))
+
+
+def _complete_legacy_yam(raw: dict) -> bool:
+    template = _read_robot_yaml("yam")
+    del template["usd_dir"], template["manipulators"]
+    del template["gripper"]["command_joint"], template["gripper"]["mirror_joints"]
+    for arm in template["arms"].values():
+        del arm["name"]
+    _normalize_raw(template)
+    return _has_fields(raw, template)
+
+
 def migrate_robot_config(config: dict) -> dict:
-    """Copy a saved task or patch for Isaac Lab's from_dict, dropping derived robot fields."""
+    """Prepare a saved task for Isaac Lab's ordered from_dict merge.
+
+    For YAM tasks, apply pending robot defaults before scene and event fields in this or a later patch.
+    """
     result = deepcopy(config)
     if isinstance(resolved := result.get("_resolved_config"), dict):
         normalize_gripper_positions(resolved.get("robot"))
@@ -91,15 +123,18 @@ def migrate_robot_config(config: dict) -> dict:
     if isinstance(robot, dict):
         for key in ("_grippers", "articulations", "_arm_keys", "_camera_paths", "manipulators", "_by_side", "_by_name"):
             robot.pop(key, None)
-        sections = {"arms", "cameras", "controller", "controller_randomization", "fingers", "grasp", "gripper", "physics"}
-        legacy_fields = {"model", "models", "attach_link", "finger_friction",
-                         "left_finger_open_pos", "left_finger_closed_pos", "right_finger_open_pos", "right_finger_closed_pos"}
-        if (isinstance(raw := robot.get("raw"), dict) and robot.get("name") == "yam" and sections <= raw.keys()
-                and not {"usd_dir", "manipulators"}.intersection(raw)
-                and isinstance(gripper := raw["gripper"], dict) and legacy_fields <= gripper.keys()):
-            robot["raw"] = RobotSpec("yam", raw).raw
-        elif isinstance(raw, dict):
-            _normalize_raw(raw)
+        if isinstance(raw := robot.get("raw"), dict):
+            if _pre_table_yam(robot.get("name"), raw) and _complete_legacy_yam(raw):
+                robot["raw"] = RobotSpec("yam", raw).raw
+            else:
+                _normalize_raw(raw)
+    if "scene" in result or "events" in result:
+        ordered = {}
+        if "_robot_spec" in result:
+            ordered["_robot_spec"] = result.pop("_robot_spec")
+        ordered["_apply_robot_defaults"] = True
+        ordered.update(result)
+        return ordered
     return result
 
 
@@ -125,15 +160,11 @@ class RobotSpec:
         """
         self.name = name
         self.raw = deepcopy(_mapping("robot", data))
-        arms = self.raw.get("arms")
-        if (name == "yam" and {"fingers", "cameras"} <= self.raw.keys()
-                and not {"usd_dir", "manipulators"}.intersection(self.raw)
-                and isinstance(arms, dict) and arms.keys() == {"left", "right"}
-                and all(isinstance(arm, dict) and "name" not in arm for arm in arms.values())):
+        if _pre_table_yam(name, self.raw):
             defaults = _read_robot_yaml(name)
             self.raw["usd_dir"] = defaults["usd_dir"]
             self.raw["manipulators"] = defaults["manipulators"]
-            for side, arm in arms.items():
+            for side, arm in self.raw["arms"].items():
                 arm["name"] = defaults["arms"][side]["name"]
             gripper = self.raw.get("gripper")
             if isinstance(gripper, dict) and not {"command_joint", "mirror_joints"}.intersection(gripper):
@@ -159,7 +190,7 @@ class RobotSpec:
             for side in Side
         }
         usd_dir = validated_name("usd_dir", data.get("usd_dir"))
-        validated_name("attach_link", gripper.get("attach_link"))
+        validated_prim_path("attach_link", gripper.get("attach_link"))
         _mapping("gripper model", _mapping("models", gripper.get("models"))[self.gripper_model])
         articulations = {}
         for arm in _mapping("arms", data.get("arms")).values():
@@ -175,12 +206,14 @@ class RobotSpec:
         arm_keys = {arm["name"]: key for key, arm in self.arms.items()}
         camera_paths = {k: _mapping("camera", self.cameras[k]).get("prim_path") for k in self.camera_names}
         for name, mount in camera_paths.items():
-            if not isinstance(mount, str) or not mount.strip():
+            if not isinstance(mount, str) or not mount.startswith(("/", "{ENV_REGEX_NS}/", "{ARM:")):
                 raise ValueError(f"Invalid camera prim_path for {name}: {mount!r}")
             if mount.startswith("{ARM:"):
                 key, _, path = mount.removeprefix("{ARM:").partition("}/")
                 arm = _lookup("camera arm", self.arms, key)
-                camera_paths[name] = f"{{ENV_REGEX_NS}}/{arm['prim_root']}/{validated_name('camera path', path)}"
+                camera_paths[name] = f"{{ENV_REGEX_NS}}/{arm['prim_root']}/{validated_prim_path('camera path', path)}"
+            else:
+                validated_prim_path(f"camera prim_path for {name}", mount.removeprefix("{ENV_REGEX_NS}").removeprefix("/"))
 
         fingers = _mapping("fingers", data.get("fingers"))
         overrides = self.gripper_model_config.get("finger_keypoints", {})

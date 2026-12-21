@@ -146,3 +146,21 @@ class RobotTableTest(unittest.TestCase):
             self.assertEqual([f.finger_key for f in gripper.fingers], keys)
         with self.assertRaisesRegex(KeyError, "unknown"):
             spec.arm_prim_root("unknown")
+
+    def test_nested_legacy_patches_preserve_task_defaults(self):
+        raw = get_robot().raw
+        del raw["usd_dir"], raw["manipulators"], raw["gripper"]["command_joint"], raw["gripper"]["mirror_joints"]
+        for arm in raw["arms"].values():
+            del arm["name"]
+        for section, key, field, value in (
+            ("arms", "left", "position", [0.27, 0.305, 0.76]),
+            ("cameras", "top", "position", [0.12, 0.04, 1.66]),
+            ("fingers", "lf", "keypoints", [[0, 0, 1], [0, 1, 0], [0, -1, 0]]),
+        ):
+            with self.subTest(section=section):
+                patch = {**raw, section: {key: {field: value}}}
+                spec = get_robot(overrides={"gripper": {"command_joint": "jaw"}})
+                saved = migrate_robot_config({"_robot_spec": {"name": "yam", "raw": patch}})
+                update_class_from_dict({"_robot_spec": spec}, saved)
+                self.assertEqual(spec.raw[section][key][field], value)
+                self.assertEqual(spec.manipulator_for(Side.LEFT).gripper.command_joint, "jaw")
