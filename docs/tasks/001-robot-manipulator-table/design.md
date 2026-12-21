@@ -211,8 +211,8 @@ A boundary means no adjacent letter or digit. The scan reports six kinds of site
    - For body vectors, check every body selector. After an integer removes the batch axis, the first remaining selector can select a body.
    - A value whose text ends in `.shape` is exempt.
    - Exempt `:3`, `0:3`, `3:` or `3:7` on the component axis of a seven-value pose. Check other fixed body components unless a reviewed exemption applies. The pose exemption never applies to joint, action or sysid vectors.
-   - The vector words for joints are `joint_pos`, `joint_vel`, `joint_acc`, `joint_effort`, and `arm_joint`.
-   - The vector words for bodies are `body_pos`, `body_quat`, `body_pose`, `body_lin_vel`, `body_ang_vel`, `body_vel`, and `body_state`.
+   - The vector words for joints are `joint_pos`, `joint_vel`, `joint_acc`, `joint_effort`, `joint_stiffness`, `joint_damping`, and `arm_joint`.
+   - The vector words for bodies are `body_pos`, `body_quat`, `body_pose`, `body_link_pose_w`, `body_lin_vel`, `body_ang_vel`, `body_vel`, and `body_state`.
    - The vector words for actions are `action`, `actions`, `processed_actions`, and `state_history`.
    - The vector words for sysid are `q`, `qs`, `q_des`, `qd`, `gains`, `kp`, and `kd`.
 
@@ -474,6 +474,11 @@ Include these regression cases in 001.8.
 - Use `get_batches()` as a test fixture for both three-selector examples above. Test three axes, four axes, both possible ranks and no layout evidence. Allow only the proven three-axis component selections. Reject a fixed joint or body selector in each layout.
 - Start with batch, joint and component axes. Report `bounds = joint_pos_limits[:, :2, :]` and the following `bounds[:, 0]`. Replace the first slice with an integer batch index. Then report only the first line.
 - Check aliases, masks, ellipses, reassigned indices and joined pose rows. Compare `actions[:, 1]`, `actions[:, 1, None]` and `actions[:, 1, np.newaxis]` with a variable column.
+- Use the simulator layouts for the next three pairs. The pose axes are batch, body and seven pose components. The stiffness and damping axes are batch and joint.
+- Reject `arm.data.body_link_pose_w.torch[0, 1, :3]`. Allow `arm.data.body_link_pose_w.torch[0, i, :3]` when `i` comes from a runtime body lookup.
+- Reject `arm.data.joint_stiffness.torch[0, 1]`. Allow `arm.data.joint_stiffness.torch[0, i]` when `i` comes from a runtime joint lookup.
+- Reject `arm.data.joint_damping.torch[0, 1]`. Allow `arm.data.joint_damping.torch[0, i]` when `i` comes from a runtime joint lookup.
+- Repeat each pair through a local alias named `value` that holds the `.torch` value.
 - In an exempt robot package, define a class with `COLUMN = 6` and `COLUMNS = slice(0, 6)`. Re-export the class through the package and import it as `Layout` in a shared caller. Read and write both `action_tensor[:, Layout.COLUMN]` and `action[:, Layout.COLUMNS]` on batched actions. Repeat with a column supplied at run time.
 
 Files:
@@ -500,6 +505,7 @@ Files:
 | 001.8.13 | Each rejection identifies the source location and reason. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.14 | The regression suite preserves the coverage of the linked baseline. | human. Compare the test mapping and corrected expectations. A passing suite cannot show whether a rewritten test still checks the same behavior. |
 | 001.8.15 | The re-export case reports exactly the four fixed reads and writes in the shared caller. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.8.16 | T11 reports only the fixed body and joint indices in the three `.torch` cases and their aliases. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 
 ### Work item 001.9 Gripper direction
 
