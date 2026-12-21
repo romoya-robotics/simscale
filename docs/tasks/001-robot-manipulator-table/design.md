@@ -202,6 +202,7 @@ A boundary means no adjacent letter or digit. The scan reports six kinds of site
    - a constant in a module-level assignment to a name in `NOT_WIDTHS`. The test holds `NOT_WIDTHS`, the pairs of file and name whose value is not a robot width. They are `PHYSX_BASE_DOF` in `simscale/envs/mimic/yam_mimic_env.py`, the PhysX floating-base offset, and `DAMPING_RETRIES` in `simscale/sysid/numerics.py`, the retry count of the fit.
 5. A literal. This is a list or tuple display of exactly 6, 7, 12, 13, or 14 numbers. It is also a subscript whose index is such a tuple, such as `np.r_[80, 80, 80, 40, 10, 10, 5, 5, 5, 1.5, 1.5, 1.5]`.
 6. An index. Match a vector word below at a boundary in the indexed expression or through a local alias. Report constant integer indices and slice bounds, including negative values. Check single indices and every selector that can select a joint, body or action column. Also check the last selector that consumes an input axis. Treat `actions[0][1]` as `actions[0, 1]` for a two-dimensional array. Apply the exemptions below at every rank.
+   - Resolve integer and `slice` constants through aliases, imports and re-exports, including class attributes from exempt providers. Apply the same rules as for literal selectors. Report each fixed column read or write at the shared subscript.
    - For `limits`, check fixed joint selectors even when the expression omits the component selector. Exempt the selector of the lower or upper component.
    - For body vectors, check every body selector. After an integer removes the batch axis, the first remaining selector can select a body.
    - A value whose text ends in `.shape` is exempt.
@@ -236,13 +237,13 @@ For a two-dimensional action array, `actions[:, 1, None]` and `actions[:, 1]` se
 
 Flag single indices such as `q[3]`, `kp[5]` and `actions[7]`. Exempt only proven non-column uses such as batch rows, time steps or Cartesian gains. Record each such exemption and computed load by file, function, expression and reason. Require exactly one match per entry. Reject missing, duplicate or unreviewed entries even in `PENDING`. Review changes to shapes or targets.
 
-In 001.8, set `PENDING` to the 34 files below. Through 001.28, require an exact match with files that still have sites. In 001.29, delete `PENDING` and require zero sites. Verify failure on the last six files before fixing them.
+In 001.8, set `PENDING` to the 36 distinct paths in the [work items table](#work-items). Scan all tracked shared Python files, including those in `PENDING`. Through 001.28, require the paths with reported sites to match `PENDING` exactly. Fail on any missing or extra path. In 001.29, delete `PENDING` and require zero sites. Verify failure on the last six files before fixing them.
 
 The work items section names the item that removes each file. That item clears each remaining site of the file, docstrings included, and its estimate holds those lines. The prototype ran on each stack branch from `stack/03` to `stack/21`. The table gives each file to the item whose stack change clears its last site. A file that no stack change clears goes to an item that changes it for other reasons.
 
 The test finds these 6 kinds of site. It does not prove that no fixed position is left, because other code can hide one. An example is `plt.subplots(2, 3)` at `scripts/fit_sim_gains_isaaclab.py:160`, which makes 1 plot for each of 6 joints. Work item 001.15 changes it. Each work item removes each fixed position that it finds, also outside these kinds.
 
-A work item adds no site to a file outside `PENDING`. For example, `stack/12` writes `self.robot.left_arm` in `simscale/envs/tasks/hang_mug_on_tree_manager.py`, which has no site on `origin/main`. Work item 001.20 writes `self.robot.arm(Side.LEFT)` there.
+A work item adds no site to a file outside `PENDING`.
 
 ### The Isaac Sim checks
 
@@ -295,12 +296,13 @@ Each item from 001.9 on runs the baseline, clears the sites its stack change cle
 | 001.15 | `simscale/sysid/numerics.py`, `simscale/sysid/isaaclab.py`, `scripts/fit_sim_gains_isaaclab.py` |
 | 001.17 | `simscale/envs/tasks/yam_bimanual_env_cfg.py` |
 | 001.18 | `simscale/sysid/task_settings.py` |
-| 001.20 | `simscale/envs/mimic/hang_mug_on_tree_mimic_env.py`, `simscale/envs/mimic/put_charger_in_drawer_mimic_env.py`, `simscale/envs/mimic/put_pot_on_cooktop_mimic_env.py`, `simscale/envs/tasks/put_charger_in_drawer_manager.py`, `simscale/evaluation/overlays.py`, `simscale/utils/grasp.py`, `simscale/robot/robot.py` |
+| 001.20 | `simscale/envs/mimic/hang_mug_on_tree_mimic_env.py`, `simscale/envs/mimic/put_charger_in_drawer_mimic_env.py`, `simscale/envs/mimic/put_pot_on_cooktop_mimic_env.py`, `simscale/envs/tasks/hang_mug_on_tree_manager.py`, `simscale/envs/tasks/put_charger_in_drawer_manager.py`, `simscale/evaluation/overlays.py`, `simscale/utils/grasp.py`, `simscale/robot/robot.py` |
 | 001.22 | `simscale/envs/mimic/yam_mimic_env.py`, `simscale/utils/mimic_patches.py` |
 | 001.23 | `scripts/launch_follower.py`, `simscale/teleoperation/portal_server.py`, `simscale/teleoperation/teleop_server.py` |
 | 001.24 | `scripts/replay_data.py`, `simscale/utils/perception.py`, `simscale/utils/replay.py`, `simscale/domain_randomization/events.py` |
 | 001.25 | `simscale/utils/recorders.py`, `simscale/envs/tasks/yam_bimanual_env.py` |
 | 001.26 | `simscale/evaluation/programs/scripted_policy.py`, `simscale/evaluation/yam_policy_wrapper.py` |
+| 001.27 | `scripts/eval/benchmark_eval_throughput.py` |
 | 001.28 | `simscale/robot/spec.py`, `simscale/envs/tasks/put_charger_in_drawer_manager_cfg.py` |
 | 001.29 | `simscale/envs/mimic/hang_mug_on_tree_mimic_env_cfg.py`, `simscale/envs/mimic/put_charger_in_drawer_mimic_env_cfg.py`, `simscale/envs/mimic/put_pot_on_cooktop_mimic_env_cfg.py`, `simscale/envs/tasks/hang_mug_on_tree_manager_cfg.py`, `simscale/robot/bimanual_robot.py`, `simscale/utils/physics_events.py` |
 
@@ -468,6 +470,7 @@ Include these regression cases in 001.8.
 - Use `get_batches()` as a test fixture for both three-selector examples above. Test three axes, four axes, both possible ranks and no layout evidence. Allow only the proven three-axis component selections. Reject a fixed joint or body selector in each layout.
 - Start with batch, joint and component axes. Report `bounds = joint_pos_limits[:, :2, :]` and the following `bounds[:, 0]`. Replace the first slice with an integer batch index. Then report only the first line.
 - Check aliases, masks, ellipses, reassigned indices and joined pose rows. Compare `actions[:, 1]`, `actions[:, 1, None]` and `actions[:, 1, np.newaxis]` with a variable column.
+- In an exempt robot package, define a class with `COLUMN = 6` and `COLUMNS = slice(0, 6)`. Re-export the class through the package and import it as `Layout` in a shared caller. Read and write both `action_tensor[:, Layout.COLUMN]` and `action[:, Layout.COLUMNS]` on batched actions. Repeat with a column supplied at run time.
 
 Files:
 
@@ -478,7 +481,7 @@ Files:
 
 | ID | Criterion | Check |
 | --- | --- | --- |
-| 001.8.1 | The test passes with all 34 files in `PENDING`. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.8.1 | The paths with reported sites, `PENDING` and the removal table contain exactly the same files. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.2 | The baseline check passes. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
 | 001.8.3 | Only shared paths produce site reports. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.4 | An in-process YAM check load fails even in `PENDING`, including through aliases and computed targets. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
@@ -492,6 +495,7 @@ Files:
 | 001.8.12 | A task table change fails even in `PENDING`. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.13 | Each rejection identifies the source location and reason. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.14 | The regression suite preserves the coverage of the linked baseline. | human. Compare the test mapping and corrected expectations. A passing suite cannot show whether a rewritten test still checks the same behavior. |
+| 001.8.15 | The re-export case reports exactly the four fixed reads and writes in the shared caller. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 
 ### Work item 001.9 Gripper direction
 
@@ -729,7 +733,7 @@ Files:
 
 Branch: `task/001.20-mimic-eef`
 
-Estimate: 245. Allow 172 lines from `stack/11` to `stack/13`, 66 for adjustments and 7 for `PENDING`. Add `eef_pose_w` and `measured_action` with their first callers. Use `robot.arm(Side.LEFT)` and `robot.arm(Side.RIGHT)` throughout, including the drawer manager. Remove the fixed quaternion index in `overlays.py`. No new test is needed. Mimic compares trajectories and the overlay check compares poses.
+Estimate: 246. Allow 172 lines from `stack/11` to `stack/13`, 66 for adjustments and 8 for `PENDING`. Add `eef_pose_w` and `measured_action` with their first callers. Use `robot.arm(Side.LEFT)` and `robot.arm(Side.RIGHT)` throughout, including the drawer manager. In the mug manager, read the left gripper column through `ActionLayout`. Remove the mug manager from `PENDING`. Remove the fixed quaternion index in `overlays.py`. No new test is needed. Mimic compares trajectories and the overlay check compares poses.
 
 Files:
 
@@ -862,13 +866,14 @@ Files:
 
 Branch: `task/001.27-delete-yam-action-layout`
 
-Estimate: 95 from `stack/18`. No new test is needed. The benchmark runs the last caller and T4 checks its layout.
+Estimate: 96. Allow 95 lines from `stack/18` and one deletion from `PENDING`. Use `ActionLayout` for both arm slices and both gripper columns in the benchmark. Remove the benchmark from `PENDING`. No new test is needed. The benchmark runs the last caller and T4 checks its layout.
 
 Files:
 
 - `scripts/eval/benchmark_eval_throughput.py`
 - `simscale/robot/yam/__init__.py`
 - `simscale/robot/yam/action.py`
+- `tests/test_no_fixed_robot_names.py`
 - `README.md`
 
 `README.md:467` and `:1103` link to `simscale/robot/yam/action.py`, and `:1158` lists it in the file tree. This work item points the links at the manipulator table in `simscale/configs/robot/yam.yaml`, and removes the file tree line.
