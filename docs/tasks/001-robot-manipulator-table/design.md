@@ -467,7 +467,7 @@ Each row in the first table defines one work item and one PR. The first two part
 The second table adds criteria to those same items.
 The estimate includes the tests. Each file list limits that PR to the named files.
 Add each behavior with a failing case and an allowed control. Use earlier components through their tested interfaces.
-Keep each regression with the behavior it tests. Run all earlier suites with root unittest discovery before each commit.
+Keep each regression with the behavior it tests. Before each commit, run all earlier suites with root unittest discovery.
 
 Use fixed fixtures in the component tests. Define the inputs for live tests without reading their files.
 Do not create `tests/test_no_fixed_robot_names.py`, change the baseline runner or claim that R3 passes.
@@ -517,7 +517,7 @@ Until 001.8 passes and merges, block 001.9 through 001.29.
 | 001.40.2 | An unresolved target fails with the missing proof. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.41.2 | Mutations and replacements fail even through module namespaces. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.41.3 | Unproved transfers of the table fail. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
-| 001.41.4 | An unrelated arm setup edit inside the resolver preserves the import review. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
+| 001.41.4 | An equivalent arm name expression in `resolve_task_settings` preserves the import review. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.41.5 | Changing the source of the imported task name invalidates the review. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.42.2 | A fill value adds no dimension. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` |
 | 001.44.2 | A selector reflects reassignment and list edits at the time of use. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` |
@@ -527,24 +527,76 @@ Until 001.8 passes and merges, block 001.9 through 001.29.
 | 001.46.2 | Each report identifies its file, line, expression and reason. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_reviews.py` |
 | 001.47.2 | The live case definitions retain every published provider operation. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_coverage.py` |
 
-Tag each published case in the suite that tests it. Use the same records for execution and comparison.
+Tag each published case in the suite that tests it. Compare the original records. Run fixed cases directly from those records.
+For each live case, use its original record and occurrence number to select the current check in 001.8.
 Keep expected results independent of the scanner. Include generated and repeated cases.
 In 001.47, compare the records with the published suite linked under 001.8. Exclude only `test_shared_code`, which 001.8 runs separately.
 Count each outermost `scan`, `scan_sources`, `shared` and `Review` operation, including invalid construction and path filters.
 Record the original test method, operation and all supplied arguments. Include review fields, caller sources and paths.
 For disk inputs, record the path, read method and each replacement pair in order. Keep these records in `tests/test_t11_coverage.py`.
-The [published suite](https://github.com/romoya-robotics/simscale/blob/c6d83a367a6b09c0df83a6e0628d132900cf3c77/tests/test_no_fixed_robot_names.py#L1417-L2250) has 1,126 fixed operations and 155 live operations (`verified`).
-The [live counts](https://github.com/romoya-robotics/simscale/pull/115#issuecomment-7904915645) are `verified` for `test_loader_chains` (2), `test_task_table_writes` (126) and `test_changed_targets` (27).
 Pin separate counts and digests of the sorted records from the published suite. Check that a missing or substituted record fails.
-Record the comparison procedure and method mapping in the 001.47 PR. Tests need no network or local Git history to compare records.
+Record the comparison procedure in the 001.47 PR. Tests need no network or local Git history to compare records.
+Put the complete method mapping in the 001.8 activation PR.
 The human checks the mapping and changed expectations in 001.8.14.
 
 In 001.32, use the bindings to distinguish root body lookups from configuration keys.
-In 001.34, preserve saved selector values when later writes change the source list.
+In 001.34, when a write changes the source list, preserve saved selector values.
 In 001.41, compare the reviewed table, lookup and import with the definitions that reach each use.
-Keep the same import in both tests. Change only the arm setup in one and the source of `stem` in the other.
+Model both controls on `resolve_task_settings` in `simscale/sysid/task_settings.py`. Keep the import expression unchanged.
+In the allowed case, replace only `side + "_arm"` with `f"{side}_arm"`.
+In the rejected case, reassign `stem` to an unreviewed value before the import.
 In 001.44, check those bindings against the same array layouts as direct selectors.
 In 001.45, report an unreviewed `body_pose[:, 1:3]` on batched seven-value poses. Allow `body_pose[:, :3]` on the same layout.
+
+#### Published input counts
+
+The command below `verified` 1,126 fixed operations and 155 live operations in the [published suite](https://github.com/romoya-robotics/simscale/blob/c6d83a367a6b09c0df83a6e0628d132900cf3c77/tests/test_no_fixed_robot_names.py#L1417-L2250).
+The same command `verified` 126 in `test_task_table_writes`, 27 in `test_changed_targets` and 2 in `test_loader_chains`.
+In that revision, the live inputs use the settings source, changed provider text or provider bytes.
+This measurement applies only to that revision. It runs outside the component tests.
+From the root of commit `c6d83a367a6b09c0df83a6e0628d132900cf3c77`, run the following command.
+
+```sh
+uv run --locked python -B - <<'PY'
+import sys
+from collections import Counter
+
+sys.path.insert(0, "tests")
+import test_no_fixed_robot_names as suite
+
+
+def measure():
+    operations = (suite.scan, suite.scan_sources, suite.shared, suite.Review.__post_init__)
+    codes = frozenset(operation.__code__ for operation in operations)
+    counts = Counter()
+
+    def count(frame, event, result):
+        if event != "call" or frame.f_code not in codes:
+            return
+        parent = frame.f_back
+        while parent:
+            if parent.f_code in codes:
+                return
+            parent = parent.f_back
+        sources = frame.f_locals.get("sources", {})
+        live = method == "test_changed_targets" or suite.SETTINGS in sources or any(
+            isinstance(data, bytes) for data in sources.values()
+        )
+        counts[method if live else "fixed"] += 1
+
+    for method in sorted(vars(suite.RobotNamesTest)):
+        if method.startswith("test_") and method != "test_shared_code":
+            sys.setprofile(count)
+            try:
+                suite.RobotNamesTest(method).debug()
+            finally:
+                sys.setprofile(None)
+    return counts
+
+
+print(measure())
+PY
+```
 
 ### Work item 001.8 T11 activation
 
@@ -555,15 +607,20 @@ Estimate: 225 lines, including discovery, the repository scan and checks of the 
 Run the complete component suite and the repository scan from the existing T11 command.
 For focused discovery, use the unittest `load_tests` protocol to include the component suites.
 For root discovery, let unittest collect each test file once.
-Require the sites, bindings, imports, targets, indices, reviews and coverage suites. Fail focused discovery on a missing or empty suite.
-Require all six site rules, import checks and task table checks before comparing the reported paths with `PENDING`.
+Require the sites, bindings, imports, targets, indices, reviews and coverage suites.
+If a required suite is missing or empty, fail focused discovery.
+Before comparing reported paths with `PENDING`, require all six site rules, import checks and task table checks.
 
 In `tests/test_no_fixed_robot_names.py`, supply the repository review entries and temporary loader exceptions to the scanner.
-Run all 155 live operations against the current providers. Require each replacement to change its input. Check each result.
-When a later item changes a provider, keep the original record. Fail on a missing mapping or unused case.
+In that file, map each of the 155 original live cases to exactly one current operation.
+Initially, each case runs its original operation. Read the current provider for each operation. Check each result.
+If a case has no operation, multiple operations or no execution, fail the test.
+If any current replacement leaves its input unchanged, fail the test.
+Keep the original records and digests unchanged.
+When a provider edit makes an operation obsolete, update its mapping in `tests/test_no_fixed_robot_names.py` in the same PR.
+Show that the new operation checks the same behavior. Run the new operation in place of the obsolete one.
+Only items that list the live test can change this mapping.
 In 001.14 and 001.21, preserve the live operations and their review entries. Neither item edits the live test.
-Only items that list `tests/test_no_fixed_robot_names.py` can adapt a live operation in that file.
-When an operation becomes obsolete, map it to the equivalent check in that PR. Show that both check the same behavior.
 In 001.26, remove both temporary exceptions. Test the original callers against the checked loader and reject attempts to bypass validation.
 
 Use the [published regression suite](https://github.com/romoya-robotics/simscale/blob/c6d83a367a6b09c0df83a6e0628d132900cf3c77/tests/test_no_fixed_robot_names.py) as the baseline.
