@@ -517,6 +517,9 @@ Until 001.8 passes and merges, block 001.9 through 001.29.
 | 001.38.3 | Constructors resolve to their definitions. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_imports.py` |
 | 001.39.2 | A proven safe target succeeds. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.40.2 | An unresolved target fails with the missing proof. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
+| 001.40.3 | The scanner accepts the reviewed 001.26 loader fixture only when every path validates the imported name and excludes bare and qualified YAM checks. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
+| 001.40.4 | The scanner rejects a checked loader when a reachable path imports a computed module name without validating it. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
+| 001.40.5 | The scanner rejects a checked loader when it validates one module name and then imports a different, unvalidated computed name. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.41.2 | Mutations and replacements fail even through module namespaces. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.41.3 | Unproved transfers of the table fail. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
 | 001.41.4 | An equivalent arm name expression in `resolve_task_settings` preserves the import review. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
@@ -542,6 +545,9 @@ Put the complete method mapping in the 001.8 activation PR.
 The human checks the mapping and changed expectations in 001.8.14.
 
 In 001.32, use the bindings to distinguish root body lookups from configuration keys.
+In 001.40.1, include the validation in the loader review. Require exactly one matching entry for the computed load.
+Test an absent review and a changed validator against the original review. Require rejection in each case.
+For 001.40.3, include validators that permit a bare or qualified YAM check. Require the scanner to reject both fixtures.
 In 001.34, when a write changes the source list, preserve saved selector values.
 In 001.41, compare the reviewed table, lookup and import with the definitions that reach each use.
 Model both controls on `resolve_task_settings` in `simscale/sysid/task_settings.py`. Keep the import expression unchanged.
