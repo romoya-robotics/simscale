@@ -548,6 +548,7 @@ In 001.32, use the bindings to distinguish root body lookups from configuration 
 In 001.40.1, include the validation in the loader review. Require exactly one matching entry for the computed load.
 Test an absent review and a changed validator against the original review. Require rejection in each case.
 For 001.40.3, include validators that permit a bare or qualified YAM check. Require the scanner to reject both fixtures.
+For each unsafe fixture in 001.40.3 through 001.40.5, supply a review entry matching its loader and validator. Assert that the diagnostic identifies the failing import and its specific validation error.
 In 001.34, when a write changes the source list, preserve saved selector values.
 In 001.41, compare the reviewed table, lookup and import with the definitions that reach each use.
 Model both controls on `resolve_task_settings` in `simscale/sysid/task_settings.py`. Keep the import expression unchanged.
