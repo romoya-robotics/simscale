@@ -4,7 +4,9 @@ Reviewed against: `docs/tasks/001-robot-manipulator-table/prd.md` 7347d3c0367c9e
 
 ## Answer
 
-The shared code reads the manipulator table as frozen records and resolves names to PhysX indices once at startup. The 29 work items merge in number order, with the YAM baseline and T11 checks first.
+The shared code reads the manipulator table as frozen records and resolves names to PhysX indices once at startup.
+The 47 work items merge in this order. Merge 001.1 through 001.7, then 001.30 through 001.47, then 001.8 through 001.29.
+Keep all existing criterion IDs. Use a new branch for 001.8. Leave the branch of closed PR #106 intact.
 
 ## Data shapes
 
@@ -76,7 +78,7 @@ The YAM names in data files keep their current values. `simscale/robot/manipulat
 
 | Design | Cost | Label |
 | --- | --- | --- |
-| A. A manipulator table in the robot config, parsed into frozen records. Generic code reads records and indices that are resolved once at startup. | About 8,500 changed lines in 29 work items, from the work item estimates below. Each new robot adds 1 YAML table and 1 builder. | `estimate` |
+| A. A manipulator table in the robot config, parsed into frozen records. Generic code reads records and indices that are resolved once at startup. | About 10,100 changed lines in 47 work items, from the estimates below. Each new robot adds 1 YAML table and 1 builder. | `estimate` |
 | B. Keep positional constants, but move them into 1 layout class for each robot, such as `YamActionLayout` and `OpenArmActionLayout`. | Each site in the original T11 prototype still needs the right class. Each new robot adds a class and a branch at each site that differs. A missing branch reads the wrong joint with no error. | `inferred` from the T11 prototype run |
 | C. Use Isaac Lab `SceneEntityCfg` joint and body name patterns at each site, with no table. | Each site repeats the YAM names, so a new robot edits each site. Isaac Lab has no record for the action layout or the gripper direction, so R2 and R4 need their own code anyway. | `inferred` from the T11 prototype run |
 
@@ -115,7 +117,11 @@ T9 requires `GripperSpec.closure` to return 0 at open and 1 at closed. Only `tes
 | `simscale/robot/robot.py` | The runtime arms. It calls `resolve_indices` once at startup. | No |
 | Other shared code outside `scripts/checks/` | Reads records, runtime indices and config names. The policy loader checks module names before import. | Yes, for policy and model inputs. |
 | `scripts/checks/` | The Isaac Sim checks, their golden files, and the vendored demo data. | Yes. Each check reads its inputs and golden files. |
-| `tests/test_no_fixed_robot_names.py` | T11 discovery, shared paths, names, widths, literals, review records and `PENDING`. | Yes. It reads tracked Python files as syntax trees. |
+| `tests/test_no_fixed_robot_names.py` | T11 discovery, live tests, repository scan, review entries, temporary loader exceptions and `PENDING`. | Yes. It reads tracked Python files as syntax trees. |
+| `tests/t11_sites.py` | Shared paths, names, widths, attributes and literals. | No |
+| `tests/t11_imports.py` | Module exports, imports and callback destinations. | No |
+| `tests/t11_reviews.py` | Exact matches for exemptions and reported sites. | No |
+| `tests/test_t11_*.py` | Component tests and regression inputs. | No |
 | `tests/t11_bindings.py` | Source definitions, aliases and argument bindings. | No |
 | `tests/t11_targets.py` | Import targets and uses of the sysid task table. | No |
 | `tests/t11_indices.py` | Array axes, fixed indices and evidence for shape exemptions. | No |
@@ -167,6 +173,12 @@ T11 follows references between source locations. Consider two functions that cal
 Parse the tracked sources once without importing them. Use all tracked Python providers under `scripts/` and `simscale/` to resolve names. Report violations only in shared files. An exempt provider can still expose a loader to a shared caller.
 
 Use frozen records for definitions and uses. Identify each by file, scope, line and column. Keep the symbol and any selected attribute or literal key with its definition. Keep call arguments separate from names in the scope.
+
+Resolve a reference once at the point of use. Both target and index checks read the resulting definitions.
+Do not let either check resolve aliases again against later assignments.
+Keep a value read from a container separate from a reference to the container.
+For each call, propagate returned references and writes to shared containers back to the caller.
+Distinguish a missing proof from a proven safe use. Apply the target and index rules below when proof is missing.
 
 - Link each use to the definitions that can reach it. Include re-exports, shadowing, methods, constructors and callbacks stored on objects.
 - Evaluate arguments in Python order. Bind known unpacked sequences and mappings like their explicit arguments. Distinguish a copied entry from a live reference to a container.
@@ -292,7 +304,11 @@ When a `--repeat` criterion of a baseline work item fails, stop the task. Change
 
 Each `estimate` counts added and deleted lines, including tests, Isaac Sim checks and `PENDING` edits. File lists name each changed test. Refactor estimates use adjacent stack branches.
 
-Each item from 001.9 on runs the baseline, clears the sites its stack change clears and removes the files below from `PENDING`.
+Each item from 001.9 through 001.29 runs the baseline, clears its sites and removes the files below from `PENDING`.
+
+Keep every new PR below 500 changed lines. Count additions and deletions, including tests, against the merge base with its target.
+Keep the repository's 300-line limit unless the human approves an exception below 500.
+If a change cannot fit, split the behavior and its checks before implementation. Keep all regression inputs.
 
 | Work item | Files that it removes from `PENDING` |
 | --- | --- |
@@ -444,21 +460,111 @@ Files:
 | 001.7.1 | 2 runs of the overlay check give equal values. | `uv run --locked python scripts/checks/run_yam_baseline.py --only check_yam_overlays.py --repeat` |
 | 001.7.2 | Both checks pass. | `uv run --locked python scripts/checks/run_yam_baseline.py --only check_yam_overlays.py,check_yam_benchmark.py` |
 
-### Work item 001.8 T11 test
+### T11 component work items 001.30 through 001.47
 
-Branch: `task/001.8-t11-test`
+Each row in the first table defines one work item and one PR. The first two parts of each criterion ID identify its item.
+The second table adds criteria to those same items.
+The estimate includes the tests. Each file list limits that PR to the named files.
+Add each behavior with a failing case and an allowed control. Use earlier components through their tested interfaces.
+Keep each regression with the behavior it tests. Run all earlier suites with root unittest discovery before each commit.
 
-Estimate: 2,700 lines. Allow 1,150 for tests and 550 for bindings. Allow 400 each for targets and indices and 200 for discovery and other rules.
+Use fixed fixtures in the component tests. Define the inputs for live tests without reading their files.
+Do not create `tests/test_no_fixed_robot_names.py`, change the baseline runner or claim that R3 passes.
+The baseline starts T11 when that exact file exists. Only 001.8 creates it.
+Block 001.9 through 001.29 until 001.8 passes and merges.
 
-The baseline runs T11 as soon as its entry file exists. Its exact pending set needs all six site rules. The import check protects a separate part of R3. T11 excludes YAM check files because shared code can run them only in child processes. Without import checks, a shared caller could run excluded code in its own process and still pass the scan.
+| ID | Criterion | Check | Branch | Estimate | Files |
+| --- | --- | --- | --- | --- | --- |
+| 001.30.1 | Only shared paths produce site reports. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_sites.py` | `task/001.30-names` | 200 | `tests/t11_sites.py`, `tests/test_t11_sites.py` |
+| 001.31.1 | The scan rejects built YAM names. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_sites.py` | `task/001.31-widths` | 175 | `tests/t11_sites.py`, `tests/test_t11_sites.py` |
+| 001.32.1 | A local alias reaches the same definition as a direct use. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` | `task/001.32-bindings` | 225 | `tests/t11_sites.py`, `tests/t11_bindings.py`, `tests/test_t11_bindings.py` |
+| 001.33.1 | A branch join retains every reachable definition. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` | `task/001.33-branches` | 225 | `tests/t11_bindings.py`, `tests/test_t11_bindings.py` |
+| 001.34.1 | A saved lookup keeps its value after a write. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` | `task/001.34-containers` | 225 | `tests/t11_bindings.py`, `tests/test_t11_bindings.py` |
+| 001.35.1 | Positional, keyword and unpacked arguments bind in Python evaluation order. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` | `task/001.35-calls` | 250 | `tests/t11_bindings.py`, `tests/test_t11_bindings.py` |
+| 001.36.1 | Only a called helper propagates writes to a shared container. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` | `task/001.36-effects` | 250 | `tests/t11_bindings.py`, `tests/test_t11_bindings.py` |
+| 001.37.1 | Direct, relative and wildcard imports resolve through package exports. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_imports.py` | `task/001.37-exports` | 250 | `tests/t11_bindings.py`, `tests/t11_imports.py`, `tests/test_t11_imports.py` |
+| 001.38.1 | Stored callbacks resolve to their definitions. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_imports.py` | `task/001.38-callbacks` | 225 | `tests/t11_bindings.py`, `tests/t11_imports.py`, `tests/test_t11_imports.py` |
+| 001.39.1 | Direct and indirect in-process YAM loads fail, including saved getters and parent imports. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` | `task/001.39-loads` | 225 | `tests/t11_bindings.py`, `tests/t11_imports.py`, `tests/t11_targets.py`, `tests/test_t11_targets.py` |
+| 001.40.1 | A review matches only the unchanged loader and specification. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` | `task/001.40-loaders` | 225 | `tests/t11_bindings.py`, `tests/t11_imports.py`, `tests/t11_targets.py`, `tests/test_t11_targets.py` |
+| 001.41.1 | Read-only access to the sysid table succeeds. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` | `task/001.41-tasks` | 250 | `tests/t11_bindings.py`, `tests/t11_imports.py`, `tests/t11_targets.py`, `tests/test_t11_targets.py` |
+| 001.42.1 | Rank requires evidence from dimensions or known simulator fields. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` | `task/001.42-dimensions` | 200 | `tests/t11_bindings.py`, `tests/t11_indices.py`, `tests/test_t11_indices.py` |
+| 001.43.1 | All six shape rows distinguish robot axes from batch and component axes through direct uses and aliases. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` | `task/001.43-axes` | 225 | `tests/t11_bindings.py`, `tests/t11_indices.py`, `tests/test_t11_indices.py` |
+| 001.44.1 | Chained, saved and tuple selectors agree on equivalent selections. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` | `task/001.44-selectors` | 250 | `tests/t11_bindings.py`, `tests/t11_indices.py`, `tests/test_t11_indices.py` |
+| 001.45.1 | Shared callers report the four fixed reads and writes through an exempt provider. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` | `task/001.45-providers` | 225 | `tests/t11_bindings.py`, `tests/t11_indices.py`, `tests/test_t11_indices.py`, `tests/t11_imports.py` |
+| 001.46.1 | Each exemption requires exactly one matching review. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_reviews.py` | `task/001.46-reviews` | 225 | `tests/t11_reviews.py`, `tests/t11_sites.py`, `tests/t11_targets.py`, `tests/t11_indices.py`, `tests/test_t11_reviews.py` |
+| 001.47.1 | The tagged component cases match the published fixed operations exactly. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_coverage.py` | `task/001.47-coverage` | 225 | `tests/t11_sites.py`, `tests/t11_bindings.py`, `tests/t11_imports.py`, `tests/t11_targets.py`, `tests/t11_indices.py`, `tests/t11_reviews.py`, `tests/test_t11_coverage.py`, `tests/test_t11_sites.py`, `tests/test_t11_bindings.py`, `tests/test_t11_imports.py`, `tests/test_t11_targets.py`, `tests/test_t11_indices.py`, `tests/test_t11_reviews.py` |
 
-Both checks need the same bindings across files, including aliases from exempt providers. Shipping bindings alone would leave them without a caller. Shipping either check alone would let the baseline report success with part of R3 unchecked. Keep the first complete check and its regression tests in one work item.
+| ID | Criterion | Check |
+| --- | --- | --- |
+| 001.30.2 | The scan reports literal YAM names in shared code. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_sites.py` |
+| 001.30.3 | The scan reports fixed arm attributes in shared code. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_sites.py` |
+| 001.31.2 | The scan rejects fixed robot widths outside the documented exceptions. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_sites.py` |
+| 001.31.3 | The scan reports the numeric displays in rule 5. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_sites.py` |
+| 001.32.2 | Reassignment affects later uses only. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` |
+| 001.32.3 | The scan distinguishes body lookups from configuration keys. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` |
+| 001.33.2 | A definite replacement or deletion removes the previous definition. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` |
+| 001.33.3 | A pattern capture receives the matched value. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` |
+| 001.34.2 | A live reference observes a later write. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` |
+| 001.34.3 | Copies and unpacking preserve only shared contents. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` |
+| 001.35.2 | A returned container preserves its references. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` |
+| 001.36.2 | Mutual recursion terminates in both definition orders. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_bindings.py` |
+| 001.37.2 | A changed export affects callers that use it. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_imports.py` |
+| 001.37.3 | A local binding shadows the imported name. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_imports.py` |
+| 001.38.2 | Inherited methods resolve independently of unrelated methods with the same name. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_imports.py` |
+| 001.38.3 | Constructors resolve to their definitions. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_imports.py` |
+| 001.39.2 | A proven safe target succeeds. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
+| 001.40.2 | An unresolved target fails with the missing proof. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
+| 001.41.2 | Mutations and replacements fail even through module namespaces. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
+| 001.41.3 | Unproved transfers of the table fail. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_targets.py` |
+| 001.42.2 | A fill value adds no dimension. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` |
+| 001.44.2 | A selector reflects reassignment and list edits at the time of use. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` |
+| 001.44.3 | Masks, paired row indices, ellipses and inserted axes yield the expected axis order. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` |
+| 001.45.2 | Runtime selectors remain allowed. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` |
+| 001.45.3 | Proven component slices remain allowed. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_indices.py` |
+| 001.46.2 | Each report identifies its file, line, expression and reason. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_reviews.py` |
+| 001.47.2 | The live case definitions retain every published provider operation. | proposed `uv run --locked python -m unittest discover -s tests -p test_t11_coverage.py` |
 
-Keep the existing discovery command. Put separate test classes for targets and shapes in `tests/test_no_fixed_robot_names.py`. Use the [published regression suite](https://github.com/romoya-robotics/simscale/blob/c6d83a367a6b09c0df83a6e0628d132900cf3c77/tests/test_no_fixed_robot_names.py) as the baseline. Retain every input, including allowed cases and generated variants. Match each original test method to its successor in the implementation PR. Check the source location and reason for each rejection.
+Tag each published case in the suite that tests it. Use the same records for execution and comparison.
+Keep expected results independent of the scanner. Include generated and repeated cases.
+In 001.47, compare the records with the published suite linked under 001.8. Exclude only `test_shared_code`, which 001.8 runs separately.
+Count each outermost `scan`, `scan_sources`, `shared` and `Review` operation, including invalid construction and path filters.
+Record the original test method, operation and all supplied arguments. Include review fields, caller sources and paths.
+For disk inputs, record the path, read method and each replacement pair in order. Keep these records in `tests/test_t11_coverage.py`.
+The published suite has 1,126 fixed operations and 155 live operations.
+The live cases come from `test_loader_chains` (2), `test_task_table_writes` (126) and `test_changed_targets` (27).
+Pin separate counts and digests of the sorted records from the published suite. Check that a missing or substituted record fails.
+Record the comparison procedure and method mapping in the PR. Tests need no network or local Git history to compare records.
+The human checks the mapping and changed expectations in 001.8.14.
+
+In 001.32, use the bindings to distinguish root body lookups from configuration keys.
+In 001.34, preserve saved selector values when later writes change the source list.
+In 001.44, check those bindings against the same array layouts as direct selectors.
+
+### Work item 001.8 T11 activation
+
+Branch: `task/001.8-activate-t11`
+
+Estimate: 225 lines, including discovery, the repository scan and checks of the removal table.
+
+Run the complete component suite and the repository scan from the existing T11 command.
+For focused discovery, use the unittest `load_tests` protocol to include the component suites.
+For root discovery, let unittest collect each test file once.
+Require the sites, bindings, imports, targets, indices, reviews and coverage suites. Fail focused discovery on a missing or empty suite.
+Require all six site rules, import checks and task table checks before comparing the reported paths with `PENDING`.
+
+In `tests/test_no_fixed_robot_names.py`, supply the repository review entries and temporary loader exceptions to the scanner.
+Run all 155 live operations against the current providers. Require each replacement to change its input. Check each result.
+When a later item changes a provider, keep the original record. Map any obsolete operation to its current equivalent in the live test.
+Show the equivalent check for the same behavior in that PR. Fail on a missing mapping or unused case.
+In 001.26, remove both temporary exceptions. Test the original callers against the checked loader and reject attempts to bypass validation.
+
+Use the [published regression suite](https://github.com/romoya-robotics/simscale/blob/c6d83a367a6b09c0df83a6e0628d132900cf3c77/tests/test_no_fixed_robot_names.py) as the baseline.
+Retain every input, including allowed cases and generated variants. Match each original test method to its successor in the activation PR.
+Check the source location and reason for each rejection.
 
 When a fixture relies on an implicit layout, keep the original input and add a version with explicit dimensions. Apply the rules above to both. Record each corrected expectation and its shape evidence in the implementation PR. Do not drop a report to preserve an old count.
 
-Include these regression cases in 001.8.
+Cover these cases in the component tests. Run them again in 001.8.
 
 - Reject a YAM load and a table write through callbacks assigned to object attributes.
 - Reject loader changes through `__init__`, `__setattr__` and `object.__setattr__`.
@@ -484,9 +590,6 @@ Include these regression cases in 001.8.
 Files:
 
 - `tests/test_no_fixed_robot_names.py`
-- `tests/t11_bindings.py`
-- `tests/t11_targets.py`
-- `tests/t11_indices.py`
 
 | ID | Criterion | Check |
 | --- | --- | --- |
@@ -506,6 +609,7 @@ Files:
 | 001.8.14 | The regression suite preserves the coverage of the linked baseline. | human. Compare the test mapping and corrected expectations. A passing suite cannot show whether a rewritten test still checks the same behavior. |
 | 001.8.15 | The re-export case reports exactly the four fixed reads and writes in the shared caller. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.16 | T11 reports only the fixed body and joint indices in the three `.torch` cases and their aliases. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.8.17 | Every published live operation checks its provider at the current revision. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 
 ### Work item 001.9 Gripper direction
 
