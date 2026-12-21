@@ -44,9 +44,9 @@ The manipulator records are frozen dataclasses in `simscale/robot/manipulator.py
 | | `finger_body_ids` | `tuple[int, ...]` |
 | `ActionLayout` | `manipulators` | `tuple[Manipulator, ...]`. The layout derives `dim`, each arm slice, and each gripper column from it. |
 
-A `Manipulator` also rejects a joint name that it repeats. `RobotSpec` rejects repeated sides in all manipulator tables.
+A `Manipulator` also rejects a joint name that it repeats.
 
-The YAM robot and the test robot are both bimanual. When parsing a bimanual table, `RobotSpec` requires exactly one `Side.LEFT` and one `Side.RIGHT`. It raises one `ValueError` that names each missing or repeated side. It preserves the input order for valid tables.
+This task covers only bimanual robots. For every table, `RobotSpec` requires exactly one manipulator with `Side.LEFT` and one with `Side.RIGHT`. During parsing, it reports all side errors in one `ValueError`. The error identifies exactly which sides are missing and which are repeated. `RobotSpec` preserves the input order for valid tables.
 
 `RobotSpec.manipulator_for(side)` returns the matching manipulator. At runtime, `robot.arm(side)` returns the corresponding arm. Work items write `robot.arm(Side.LEFT)` where the stack branches write `robot.left_arm`.
 
@@ -533,8 +533,10 @@ Keep the left manipulator first in the shipped YAM table. In `test_robot_table.p
 
 - Test an empty table, a left-only table, and a right-only table.
 - For each side, test two entries on that side with and without an entry on the opposite side.
-- For each invalid table, check that one `ValueError` names each missing or repeated side.
-- Test left then right and right then left. Check the parsed order and look up both manipulators by side with `manipulator_for`.
+- Test two left entries and two right entries together.
+- For each invalid table, check the single `ValueError` against the expected sets of missing sides and repeated sides.
+- Parse the same two keyed records in both orders. Give the left record key `b` and the right record key `a`.
+- Check that the parsed keys follow the input order. In both orders, check the `name` of each record that `manipulator_for` returns. Expect `b` for left and `a` for right.
 
 Files:
 
@@ -549,7 +551,7 @@ Files:
 | 001.10.1 | T1, T2, and T3 pass. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
 | 001.10.2 | T5 passes. | `uv run --locked python -m unittest discover -s tests -p test_manipulator.py` |
 | 001.10.3 | The baseline check passes. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
-| 001.10.4 | For a missing or repeated side, `RobotSpec` raises one `ValueError` naming all missing and repeated sides during parsing. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
+| 001.10.4 | For invalid side counts, one `ValueError` identifies the exact missing and repeated sides separately during parsing. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
 | 001.10.5 | Both valid bimanual tables retain their input order. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
 | 001.10.6 | For both valid table orders, `manipulator_for` returns the correct manipulator for each side. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
 
