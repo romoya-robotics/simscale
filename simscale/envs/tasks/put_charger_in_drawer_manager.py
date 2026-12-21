@@ -494,8 +494,9 @@ class PutChargerInDrawerManager(YamBimanualEnv):
             )
         right_command = action_tensor[:, YamActionLayout.RIGHT_GRIPPER]
         gripper = self._gripper_specs[Side.RIGHT]
-        opening = gripper.opens(self._prev_right_gripper_command, right_command, 1.0e-6)
-        closing = gripper.closes(self._prev_right_gripper_command, right_command, 1.0e-6)
+        previous_m = self._previous_gripper_command_m(Side.RIGHT, self._prev_right_gripper_command)
+        opening = gripper.opens(previous_m, right_command, 1.0e-6)
+        closing = gripper.closes(previous_m, right_command, 1.0e-6)
         self._right_handle_fixed_joint_release_blocked[closing] = False
 
         release_now = opening & handle_assist.engaged
@@ -530,7 +531,6 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         obs_dict, extras = super().reset(
             warm_up=warm_up, seed=seed, env_ids=env_ids, options=options
         )
-        self._prev_right_gripper_command[env_ids] = self._gripper_position_m(Side.RIGHT)[env_ids]
         print(
             f"\033[93m[TASK PROGRESS] All {self.num_envs} env(s) reset "
             f"(pick: False; open: False; place: False)\033[0m"

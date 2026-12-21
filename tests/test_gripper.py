@@ -50,6 +50,23 @@ class GripperTest(unittest.TestCase):
         self.assertEqual(target._robot_spec.finger_open("left"), -0.03)
         self.assertEqual(target._robot_spec.finger_open("right"), -0.0475)
 
+    def test_saved_finger_defaults(self):
+        positions = {"left_finger": -0.03, "right_finger": -0.03}
+        saved = {"scene": {"right_arm": {"init_state": {"joint_pos": positions}}},
+                 "_gripper_defaults_m": [[None, None], [None, -0.03]]}
+        migrated = migrate_robot_config(saved)
+        self.assertEqual(migrated["scene"]["right_arm"]["init_state"]["joint_pos"],
+                         {"left_finger": -0.03, "right_finger": None})
+        self.assertEqual(positions["right_finger"], -0.03)
+        self.assertEqual(migrate_robot_config(migrated), migrated)
+
+    def test_invalid_finger_defaults(self):
+        for value in (None, (0.0,), (None, (0.0,)), ("bad", None), (None, (False, None)), (None, float("nan"))):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError) as raised:
+                    migrate_robot_config({"_gripper_defaults_m": value})
+                self.assertIn(repr(value), str(raised.exception))
+
     def test_saved_gripper_cache(self):
         target = TaskCfg(get_robot())
         target.from_dict(migrate_robot_config({"_robot_spec": {"_grippers": {}}}))

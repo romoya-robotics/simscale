@@ -31,6 +31,34 @@ def _read_robot_yaml(name: str) -> dict:
     return yaml.safe_load(Path(_ROBOT_CFG_DIR, f"{name}.yaml").read_text(encoding="utf-8"))
 
 
+YAM_LEGACY_OPENINGS_M = (-0.0475, -0.0475)
+_FingerPair = tuple[float | None, float | None]
+
+
+def gripper_defaults_m(value: object) -> tuple[_FingerPair, _FingerPair]:
+    def pair_m(raw: object) -> _FingerPair:
+        if not isinstance(raw, (tuple, list)):
+            raw = (raw, raw)
+        if len(raw) != 2:
+            raise ValueError(f"Invalid gripper defaults in m: {value!r}")
+        try:
+            return tuple(None if x is None else gripper_endpoint_m(x) for x in raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid gripper defaults in m: {value!r}") from exc
+
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        raise ValueError(f"Invalid gripper defaults in m: {value!r}")
+    return pair_m(value[0]), pair_m(value[1])
+
+
+def pending_joint_positions(positions: dict, prior_m: _FingerPair) -> dict:
+    pending = dict(positions.items())
+    for joint, open_m in zip(("left_finger", "right_finger"), prior_m, strict=True):
+        if open_m is not None and pending.get(joint) == open_m:
+            pending[joint] = None
+    return pending
+
+
 def normalize_gripper_positions(raw: dict | None) -> None:
     if isinstance(raw, dict) and isinstance(gripper := raw.get("gripper"), dict):
         for side in Side:
@@ -44,6 +72,20 @@ def migrate_robot_config(config: dict) -> dict:
     result = deepcopy(config)
     if isinstance(resolved := result.get("_resolved_config"), dict):
         normalize_gripper_positions(resolved.get("robot"))
+    match result:
+        case {"_gripper_defaults_m": _} | {
+            "_robot_spec": {"name": "yam", "raw": {"arms": _, "cameras": _, "fingers": _, "gripper": _}},
+            "scene": {
+                "left_arm": {"init_state": {"joint_pos": {"left_finger": _, "right_finger": _}}},
+                "right_arm": {"init_state": {"joint_pos": {"left_finger": _, "right_finger": _}}},
+            },
+        }:
+            defaults_m = gripper_defaults_m(result.get("_gripper_defaults_m", YAM_LEGACY_OPENINGS_M))
+            for side, prior_m in zip(Side, defaults_m, strict=True):
+                match result.get("scene", {}).get(f"{side.value}_arm"):
+                    case {"init_state": {"joint_pos": dict() as positions} as state}:
+                        state["joint_pos"] = pending_joint_positions(positions, prior_m)
+            result["_gripper_defaults_m"] = (None, None)
     robot = result.get("_robot_spec")
     if isinstance(robot, dict):
         robot.pop("_grippers", None)

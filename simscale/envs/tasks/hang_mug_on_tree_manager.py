@@ -185,9 +185,8 @@ class HangMugOnTreeManager(YamBimanualEnv):
             action_tensor = torch.as_tensor(actions, dtype=torch.float32, device=self.device)
 
         left_command = action_tensor[:, YamActionLayout.LEFT_GRIPPER]
-        opening_command = self._gripper_specs[Side.LEFT].opens(
-            self._prev_left_gripper_command, left_command, 1.0e-6
-        )
+        previous_m = self._previous_gripper_command_m(Side.LEFT, self._prev_left_gripper_command)
+        opening_command = self._gripper_specs[Side.LEFT].opens(previous_m, left_command, 1.0e-6)
         release_now = (
             self._right_grasp_seen_for_handover
             & opening_command
@@ -430,7 +429,6 @@ class HangMugOnTreeManager(YamBimanualEnv):
         # Clear latched stage flags only for the envs being reset (env_ids=None resets all).
         self.reset_success_check(env_ids)
         obs_dict, extras = super().reset(warm_up=warm_up, seed=seed, env_ids=env_ids, options=options)
-        self._prev_left_gripper_command[env_ids] = self._gripper_position_m(Side.LEFT)[env_ids]
         n_reset = self.num_envs if env_ids is None else len(env_ids)
         print(f"\033[93m[TASK PROGRESS] {n_reset} environment(s) reset: pick: False; handover: False; hang: False\033[0m")
         return obs_dict, extras

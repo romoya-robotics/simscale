@@ -22,14 +22,32 @@ from simscale.envs.manipulation_env import ManipulationEnv
 from simscale.objects.physics import iter_physics_fragments, spawn_from_usd_with_rigid_body_ccd
 from simscale.rendering import camera_config
 from simscale.robot.manipulator import Side
-from simscale.robot.spec import get_robot, normalize_gripper_positions
+from simscale.robot.spec import (
+    YAM_LEGACY_OPENINGS_M, get_robot, gripper_defaults_m, normalize_gripper_positions, pending_joint_positions,
+)
 from simscale.robot.yam import ROBOT, YamActionLayout, YamRobot
+from simscale.utils.physics_events import resolve_env_ids
 from simscale.utils.recorders import (
     LeRobotRecorderManager,
     ManualControlRecorderManager,
 )
 
 from .yam_bimanual_env_cfg import YamBimanualEnvCfg
+
+
+_FINGER_JOINTS = (YamActionLayout.GRIPPER_DRIVE_JOINT, YamActionLayout.MIRROR_JOINT)
+
+
+class _PendingJointPositions(dict[str, float | None]):
+    # Isaac Lab checks scalar types through indexing, but saves items() and accepts None on import.
+    def __init__(self, positions: dict[str, float]):
+        super().__init__(positions)
+        self._open_m = {joint: positions[joint] for joint in _FINGER_JOINTS}
+        self.update(dict.fromkeys(_FINGER_JOINTS))
+
+    def __getitem__(self, joint: str) -> float | None:
+        value = super().__getitem__(joint)
+        return self._open_m[joint] if value is None and joint in self._open_m else value
 
 
 def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
@@ -291,7 +309,10 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
         product_layout=kwargs.pop("ovrtx_product_layout", None),
     )
     cfg.scene.build_from_spec(robot_spec, renderer_cfg=renderer_cfg)
-    cfg._gripper_defaults_m = tuple(robot_spec.finger_open(side.value) for side in Side)
+    for side in Side:
+        state = getattr(cfg.scene, f"{side.value}_arm").init_state
+        state.joint_pos = _PendingJointPositions(state.joint_pos)
+    cfg._gripper_defaults_m = (None, None)
     cfg.configure_finger_friction(robot_spec)
     cfg.configure_controller_randomization(robot_spec)
 
@@ -482,14 +503,18 @@ class YamBimanualEnv(ManipulationEnv):
         """
         robot_spec = deepcopy(getattr(cfg, "_robot_spec", ROBOT))
         self._gripper_specs = robot_spec.grippers_by_side()
-        stock = ROBOT.grippers_by_side()
-        previous = getattr(cfg, "_gripper_defaults_m", tuple(stock[side].open_m for side in Side))
-        for side, previous_m in zip(Side, previous, strict=True):
-            positions = getattr(cfg.scene, f"{side.value}_arm").init_state.joint_pos
-            for joint in (YamActionLayout.GRIPPER_DRIVE_JOINT, YamActionLayout.MIRROR_JOINT):
-                if positions.get(joint) in (previous_m, stock[side].open_m):
-                    positions[joint] = self._gripper_specs[side].open_m
-        cfg._gripper_defaults_m = tuple(self._gripper_specs[side].open_m for side in Side)
+        previous_m = gripper_defaults_m(getattr(cfg, "_gripper_defaults_m", YAM_LEGACY_OPENINGS_M))
+        defaults_m = []
+        for side, prior_m in zip(Side, previous_m, strict=True):
+            state = getattr(cfg.scene, f"{side.value}_arm").init_state
+            positions = pending_joint_positions(state.joint_pos, prior_m)
+            open_m = self._gripper_specs[side].open_m
+            defaults_m.append(tuple(open_m if positions.get(joint) is None else None for joint in _FINGER_JOINTS))
+            for joint in _FINGER_JOINTS:
+                if positions.get(joint) is None:
+                    positions[joint] = open_m
+            state.joint_pos = positions
+        cfg._gripper_defaults_m = tuple(defaults_m)
 
         # This env records via a custom ManualControlRecorderManager (manual save/discard),
         # so the cfg.recorders is withheld during super().__init__ (which would build its own
@@ -580,6 +605,9 @@ class YamBimanualEnv(ManipulationEnv):
     def _gripper_position_m(self, side: Side) -> torch.Tensor:
         arm = self.scene[f"{side.value}_arm"]
         return arm.data.joint_pos.torch[:, arm.joint_names.index(YamActionLayout.GRIPPER_DRIVE_JOINT)]
+
+    def _previous_gripper_command_m(self, side: Side, previous_m: torch.Tensor) -> torch.Tensor:
+        return torch.where(self.episode_length_buf == 0, self._gripper_position_m(side), previous_m)
 
     def step(self, actions):
         """Execute one simulation step.
@@ -681,6 +709,10 @@ class YamBimanualEnv(ManipulationEnv):
         if manager is not None:
             manager.cleanup()
         super().close()
+
+    def reset_to(self, state, env_ids=slice(None), seed=None, is_relative=False):
+        self.reset_success_check(resolve_env_ids(self, env_ids))
+        return super().reset_to(state, env_ids=env_ids, seed=seed, is_relative=is_relative)
 
     def reset(self, warm_up=True, seed=None, env_ids=None, options=None):
         """Reset the environment with optional warm-up simulation steps.
