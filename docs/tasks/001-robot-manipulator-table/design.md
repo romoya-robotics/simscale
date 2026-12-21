@@ -8,7 +8,7 @@ The shared code reads the manipulator table as frozen records and resolves names
 
 ## Data shapes
 
-All records are frozen dataclasses in `simscale/robot/manipulator.py`. Each one checks its values in `__post_init__` and raises `ValueError` that names the bad value.
+The manipulator records are frozen dataclasses in `simscale/robot/manipulator.py`. Each one checks its values in `__post_init__` and raises `ValueError` that names the bad value.
 
 | Type | Field | Type and unit |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ The YAM names in data files keep their current values. `simscale/robot/manipulat
 
 | Design | Cost | Label |
 | --- | --- | --- |
-| A. A manipulator table in the robot config, parsed into frozen records. Generic code reads records and indices that are resolved once at startup. | About 6,100 changed lines in 29 work items, from the work item estimates below. Each new robot adds 1 YAML table and 1 builder. | `estimate` |
+| A. A manipulator table in the robot config, parsed into frozen records. Generic code reads records and indices that are resolved once at startup. | About 8,500 changed lines in 29 work items, from the work item estimates below. Each new robot adds 1 YAML table and 1 builder. | `estimate` |
 | B. Keep positional constants, but move them into 1 layout class for each robot, such as `YamActionLayout` and `OpenArmActionLayout`. | Each site in the original T11 prototype still needs the right class. Each new robot adds a class and a branch at each site that differs. A missing branch reads the wrong joint with no error. | `inferred` from the T11 prototype run |
 | C. Use Isaac Lab `SceneEntityCfg` joint and body name patterns at each site, with no table. | Each site repeats the YAM names, so a new robot edits each site. Isaac Lab has no record for the action layout or the gripper direction, so R2 and R4 need their own code anyway. | `inferred` from the T11 prototype run |
 
@@ -111,6 +111,10 @@ T9 requires `GripperSpec.closure` to return 0 at open and 1 at closed. Only `tes
 | `simscale/robot/robot.py` | The runtime arms. It calls `resolve_indices` once at startup. | No |
 | Other shared code outside `scripts/checks/` | Reads records, runtime indices and config names. The policy loader checks module names before import. | Yes, for policy and model inputs. |
 | `scripts/checks/` | The Isaac Sim checks, their golden files, and the vendored demo data. | Yes. Each check reads its inputs and golden files. |
+| `tests/test_no_fixed_robot_names.py` | T11 discovery, shared paths, names, widths, literals, review records and `PENDING`. | Yes. It reads tracked Python files as syntax trees. |
+| `tests/t11_bindings.py` | Source definitions, aliases and argument bindings. | No |
+| `tests/t11_targets.py` | Import targets and uses of the sysid task table. | No |
+| `tests/t11_indices.py` | Array axes, fixed indices and evidence for shape exemptions. | No |
 
 `packages/joylo`, `packages/robot_control`, and `scripts/run_yam_hardware.py` are out of scope, as `prd.md` says. T11 does not check them.
 
@@ -152,6 +156,36 @@ Each command runs from the repo root. The unit test commands use `discover`, bec
 - Launch YAM checks only in child processes. Reject in-process loads even in `PENDING`. Check imports, `import_module`, `__import__`, `runpy` and file loaders such as `spec_from_file_location` and `exec_module`. Cover aliases, literal paths, relative and parent imports, bare and qualified names, and `fromlist`.
 - Prove that computed targets exclude YAM checks. The sysid task table fixes its targets. Only the existing policy and model imports in `worker.py` and `yam_policy_wrapper.py` may lack proof until 001.26.
 
+#### What the scanner follows
+
+T11 follows references between source locations. Consider two functions that call each other with `v[1:]`. Tracing every call can extend the expression forever, even when the actual string gets shorter.
+
+Parse the tracked sources once without importing them. Use all tracked Python providers under `scripts/` and `simscale/` to resolve names. Report violations only in shared files. An exempt provider can still expose a loader to a shared caller.
+
+Use frozen records for definitions and uses. Identify each by file, scope, line and column. Keep the symbol and any selected attribute or literal key with its definition. Keep call arguments separate from names in the scope.
+
+- Link each use to the definitions that can reach it. Include re-exports, shadowing, methods, constructors and callbacks stored on objects.
+- Evaluate arguments in Python order. Bind known unpacked sequences and mappings like their explicit arguments. Distinguish a copied entry from a live reference to a container.
+- Replace an entry only on a definite write or deletion. Keep all possible sources after a conditional change.
+- Derive bindings from source locations, literal keys and selectors in the parsed files. Represent other keys by one unknown case.
+- At each use, add each possible definition once. Revisit dependents only when a new definition reaches the use. A cycle cannot create a new location. Check review counts after the sets settle.
+
+#### How T11 checks a target
+
+Follow each loader, loader module, specification and sysid task table through the bindings above. A matching method name alone does not identify a loader.
+
+| Value | Allowed use | Failure |
+| --- | --- | --- |
+| Import or loader | Every possible target excludes the YAM checks, subject to the two temporary exceptions above. | A YAM target or an unresolved target. Include parent imports by `find_spec`. |
+| File loader or module specification | Construction with a proven target and use of that unchanged target. | Reinitialization, attribute writes, writes through a namespace or transfer to code with unknown effects. |
+| `simscale.sysid.task_settings.TASKS` | The reviewed literal definition, lookup, iteration, independent copies and helpers proven to read only. | Mutation, replacement of the module binding or transfer to code with unknown effects. Include writes through `vars` and `__dict__`. |
+
+Verify the literal keys and entries and the assignment that supplies `stem` to the computed import. Reject any change to the reviewed targets. Treat a saved mutator as a reference to its table. A shallow copy still shares the objects inside it. Keep `simscale.datasets.hub.TASKS` separate.
+
+If T11 cannot prove a use safe, reject it at the shared source location. Name the expression and the missing proof. This rule applies only to the protected values above. An unrelated recursive function needs no target proof.
+
+#### The six site rules
+
 A boundary means no adjacent letter or digit. The scan reports six kinds of site.
 
 1. A name. This is a string constant that holds a YAM name with a boundary. String constants include docstrings and the text parts of f-strings. The YAM names are these:
@@ -166,16 +200,37 @@ A boundary means no adjacent letter or digit. The scan reports six kinds of site
    - a constant in a module-level assignment to a name in `NOT_WIDTHS`. The test holds `NOT_WIDTHS`, the pairs of file and name whose value is not a robot width. They are `PHYSX_BASE_DOF` in `simscale/envs/mimic/yam_mimic_env.py`, the PhysX floating-base offset, and `DAMPING_RETRIES` in `simscale/sysid/numerics.py`, the retry count of the fit.
 5. A literal. This is a list or tuple display of exactly 6, 7, 12, 13, or 14 numbers. It is also a subscript whose index is such a tuple, such as `np.r_[80, 80, 80, 40, 10, 10, 5, 5, 5, 1.5, 1.5, 1.5]`.
 6. An index. Match a vector word below at a boundary in the indexed expression or through a local alias. Report constant integer indices and slice bounds, including negative values. Check single indices and the last index of tuples. Treat `actions[0][1]` as `actions[0, 1]`. The tuple rules below refine this check. The `.shape` exemption applies at every rank.
-   - When the value text holds `limits`, the items between the first and the last count in place of the last item. The last item selects the lower or the upper limit.
-   - When the value text holds a vector word for bodies, the items between the first and the last count too. They select the body.
+   - For `limits`, check fixed joint selectors even when the expression omits the component selector. Exempt the selector of the lower or upper component.
+   - For body vectors, check every body selector. After an integer removes the batch axis, the first remaining selector can select a body.
    - A value whose text ends in `.shape` is exempt.
-   - A last item `:3`, `0:3`, `3:`, or `3:7` splits a 7-value pose into position and quaternion. It is exempt, unless the value text holds a vector word for joints, actions, or sysid.
+   - Exempt a final `:3`, `0:3`, `3:` or `3:7` on the component axis of a seven-value pose. This exemption never applies to joint, action or sysid vectors.
    - The vector words for joints are `joint_pos`, `joint_vel`, `joint_acc`, `joint_effort`, and `arm_joint`.
    - The vector words for bodies are `body_pos`, `body_quat`, `body_pose`, `body_lin_vel`, `body_ang_vel`, `body_vel`, and `body_state`.
    - The vector words for actions are `action`, `actions`, `processed_actions`, and `state_history`.
    - The vector words for sysid are `q`, `qs`, `q_des`, `qd`, `gains`, `kp`, and `kd`.
 
 Kind 1 reports `"arm"` in body lookups such as `robot.body_names.index("arm")`. It ignores the word in prose and config keys.
+
+#### How T11 distinguishes a component from a robot index
+
+Track the ordered roles of the axes separately from loader bindings. Use batch, joint, body, component and unknown. Derive roles from the source array and its shape. Use explicit dimensions, including constant arithmetic, and the layouts of known simulator fields. A vector word identifies a candidate, but cannot establish its rank.
+
+| Source shape | Selection | Result |
+| --- | --- | --- |
+| Joint and limit pair | `joint_pos_limits[:, 0]` | Allow the lower limit for every joint. |
+| Batch, joint and limit pair | `joint_pos_limits[:, 0]` | Report the first joint in every batch row. |
+| Batch and seven pose components | `body_pose[:, :3]` and `body_pose[:, 3:7]` | Allow the position and quaternion. |
+| Batch, body and seven pose components | `body_pose[:, :3]` | Report the first three bodies. |
+| Body and component after `row = body_pose[env]` on the preceding array | `row[0, :]` | Report the same body selection as `body_pose[env, 0, :]`. |
+| Joint and component after `row = joint_pos_limits[env]` on the batched array | `row[0, :]` | Report the same joint selection as `joint_pos_limits[env, 0, :]`. |
+
+An integer index consumes an axis. A slice retains it. Expand an ellipsis against the known rank. Preserve axis roles across aliases, chained indexing and equivalent tuple indexing. A list of batch rows retains a batch axis. Joining rows of the same pose layout preserves the component axis.
+
+If the source supplies a layout, use it before any naming convention. Report a fixed robot selector if any possible layout selects a joint or body there.
+
+When the producer gives no layout, retain the T11 tuple convention. For three selectors on body or limit data, treat the first as batch and the last as component. Check the middle selector. Thus `body_pose_w[0, :, :3]` and `joint_pos_limits[0, :, 1]` from `get_batches()` remain allowed. The first index selects a batch row in both cases.
+
+For other unknown roles, apply the index checks without a component exemption. Reject changes to the inputs that invalidate a reviewed exemption.
 
 Flag single indices such as `q[3]`, `kp[5]` and `actions[7]`. Exempt only proven non-column uses such as batch rows, time steps or Cartesian gains. Record each such exemption and computed load by file, function, expression and reason. Require exactly one match per entry. Reject missing, duplicate or unreviewed entries even in `PENDING`. Review changes to shapes or targets.
 
@@ -385,17 +440,39 @@ Files:
 
 Branch: `task/001.8-t11-test`
 
-Estimate: 250. Allow 140 lines for the six rules, 34 for `PENDING` and 76 for scope, imports and cases.
+Estimate: 2,700 lines. Allow 1,150 for tests and 550 for bindings. Allow 400 each for targets and indices and 200 for discovery and other rules.
+
+The baseline runs T11 as soon as its entry file exists. The exact pending set depends on all six rules. Splitting the initial check would leave helpers without callers or require a temporary exception for missing sites.
+
+Keep the existing discovery command. Put separate test classes for targets and shapes in `tests/test_no_fixed_robot_names.py`. Keep all existing regression cases, including the allowed cases. In regression cases, check the source location and the reason for each rejection.
+
+Include these regression cases in 001.8.
+
+- Reject a YAM load and a table write through callbacks assigned to object attributes.
+- Reject loader changes through `__init__`, `__setattr__` and `object.__setattr__`.
+- Reject table changes through `partial`, `map`, thread arguments and both module namespace forms.
+- Accept `read(*args)` for `args = (TASKS,)` when `read` only returns `len` of its argument. Reject a write through the same argument.
+- Accept mutually recursive functions that only slice a string. Check the same calls with the definitions in reverse order.
+- For limits, compare `np.zeros((n, 2))` with `np.zeros((b, n, 2))`.
+- For poses, compare `np.zeros((n, 3 + 4))` with `np.zeros((b, n, 3 + 4))`.
+- Test all six shape rows through aliases and direct indexing. Select a batch row with an integer before testing each unbatched robot selector.
+- Check both three-selector examples from `get_batches()`. Reject a fixed middle selector in each.
 
 Files:
 
 - `tests/test_no_fixed_robot_names.py`
+- `tests/t11_bindings.py`
+- `tests/t11_targets.py`
+- `tests/t11_indices.py`
 
 | ID | Criterion | Check |
 | --- | --- | --- |
 | 001.8.1 | The test passes with all 34 files in `PENDING`. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.2 | The baseline check passes. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
 | 001.8.3 | Test exempt and shared paths, body lookups versus keys, and fixed columns versus rows. Reject aliased and dynamic YAM loads, new unchecked targets and stale exceptions. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.8.4 | The target cases reject each unsafe load and table change, including in `PENDING`. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.8.5 | An unpacked read succeeds. Unrelated mutual recursion finishes without a violation in either definition order. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.8.6 | The shape cases report each fixed joint and body selection and allow the component selections. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 
 ### Work item 001.9 Gripper direction
 
