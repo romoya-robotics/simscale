@@ -293,7 +293,9 @@ These rules apply to each Isaac Sim check in `scripts/checks/`:
 | `check_yam_overlays.py` | `capture_placements` of `simscale/evaluation/overlays.py` for the pot task, with instance `000000` and base seed 0. | Each pose in `manifest.json`. Each top camera image renders at least 1 frame. |
 | `check_yam_benchmark.py` | `scripts/eval/benchmark_eval_throughput.py` for a few steps, with the tracked pot and cooktop assets of instance `000000` in `objects/`, and 1 captured camera frame. | The exit code is 0, and the captured frame is not empty. It compares no action values. T4 tests the action layout that the script reads after 001.27. |
 
-`scripts/checks/run_yam_baseline.py` runs each available YAM check in a separate process, then T11 if present. Any failure gives a nonzero exit status. `--only` selects comma-separated filenames and skips T11. Unknown or missing selections are errors. `--repeat` applies to each selected YAM check.
+`scripts/checks/run_yam_baseline.py` runs each available YAM check in a separate process.
+Before 001.8, the full baseline runs T11 if its entry file exists. From 001.8 onward, the full baseline requires T11.
+Any failure gives a nonzero exit status. `--only` selects comma-separated filenames and skips T11. Unknown or missing selections are errors. `--repeat` applies to each selected YAM check.
 
 `uv run --locked python scripts/checks/run_yam_baseline.py`
 
@@ -602,13 +604,19 @@ PY
 
 Branch: `task/001.8-activate-t11`
 
-Estimate: 225 lines, including discovery, the repository scan and checks of the removal table.
+Estimate: 250 lines, including discovery, the repository scan, the removal table check and the activation tests.
 
 Run the complete component suite and the repository scan from the existing T11 command.
 For focused discovery, use the unittest `load_tests` protocol to include the component suites.
 For root discovery, let unittest collect each test file once.
 Require the sites, bindings, imports, targets, indices, reviews and coverage suites.
 If a required suite is missing or empty, fail focused discovery.
+In 001.8, make the full baseline invoke focused discovery even when the entry file is absent.
+In `tests/test_check_common.py`, independently check that discovery loads the repository scan, live case test and all seven component suites.
+Require a test from each component. Fail on load errors. Inspect the discovered cases without running them again.
+In temporary fixtures, check root discovery and the full baseline with the entry or any component missing or empty.
+With all suites present, require success. For each missing or empty suite, require both commands to fail.
+With `--only`, continue running just the selected YAM checks.
 Before comparing reported paths with `PENDING`, require all six site rules, import checks and task table checks.
 
 In `tests/test_no_fixed_robot_names.py`, supply the repository review entries and temporary loader exceptions to the scanner.
@@ -658,6 +666,8 @@ Cover these cases in the component tests. Run them again in 001.8.
 Files:
 
 - `tests/test_no_fixed_robot_names.py`
+- `scripts/checks/run_yam_baseline.py`
+- `tests/test_check_common.py`
 
 | ID | Criterion | Check |
 | --- | --- | --- |
@@ -678,6 +688,8 @@ Files:
 | 001.8.15 | The re-export case reports exactly the four fixed reads and writes in the shared caller. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.16 | T11 reports only the fixed body and joint indices in the three `.torch` cases and their aliases. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
 | 001.8.17 | Every published live operation checks its provider at the current revision. | `uv run --locked python -m unittest discover -s tests -p test_no_fixed_robot_names.py` |
+| 001.8.18 | After activation, root discovery fails if the T11 entry or a required component is missing or empty. | `uv run --locked python -m unittest discover -s tests -p test_check_common.py` |
+| 001.8.19 | After activation, the full baseline fails if the T11 entry or a required component is missing or empty. | `uv run --locked python -m unittest discover -s tests -p test_check_common.py` |
 
 ### Work item 001.9 Gripper direction
 
