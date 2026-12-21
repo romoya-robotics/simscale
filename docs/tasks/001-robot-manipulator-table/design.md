@@ -44,7 +44,11 @@ The manipulator records are frozen dataclasses in `simscale/robot/manipulator.py
 | | `finger_body_ids` | `tuple[int, ...]` |
 | `ActionLayout` | `manipulators` | `tuple[Manipulator, ...]`. The layout derives `dim`, each arm slice, and each gripper column from it. |
 
-A `Manipulator` also rejects a joint name that it repeats. `RobotSpec` rejects 2 manipulators with the same side. So `RobotSpec.manipulator_for(side)` returns exactly 1 manipulator, and the runtime robot gives `arm(side)` in the same way. Work items write `robot.arm(Side.LEFT)` where the stack branches write `robot.left_arm`.
+A `Manipulator` also rejects a joint name that it repeats. `RobotSpec` rejects repeated sides in all manipulator tables.
+
+The YAM robot and the test robot are both bimanual. When parsing a bimanual table, `RobotSpec` requires exactly one `Side.LEFT` and one `Side.RIGHT`. It raises one `ValueError` that names each missing or repeated side. It preserves the input order for valid tables.
+
+`RobotSpec.manipulator_for(side)` returns the matching manipulator. At runtime, `robot.arm(side)` returns the corresponding arm. Work items write `robot.arm(Side.LEFT)` where the stack branches write `robot.left_arm`.
 
 When `RobotSpec` parses the table, it reads the joint and body names of each articulation's USD file with `pxr`. It raises one `ValueError` that names each missing joint or body of each manipulator. The same error names each arm joint and each gripper joint without controller gains or an effort limit. Startup builds `RobotSpec` before any Isaac Lab articulation config, so a wrong name stops startup with this error. This is `inferred` from `origin/stack/05-registry-builder`, where the scene builds each articulation config from the spec. Isaac Lab would otherwise fail first, on 1 articulation. `resolve_matching_names_values({"joint1": 0.0, "joint9": 0.0}, ["joint1", "joint2"])` raises its own `ValueError`, which is `verified`. The YAM effort limits are now in the local `EFFORT` map of `build_yam_articulation`, at `simscale/robot/yam/yam.py:48`. They move to the controller block of `yam.yaml`, so the builder reads only checked values.
 
@@ -525,6 +529,13 @@ Branch: `task/001.10-manipulator-table`
 
 Estimate: 250. The records about 90, the parse and `manipulator_for` about 65, the YAML table about 40, and the tests about 55. The existing arm pose and finger accessors of `RobotSpec` read the new records, so each record has a user outside the tests.
 
+Keep the left manipulator first in the shipped YAM table. In `test_robot_table.py`, pass complete synthetic bimanual tables directly to `RobotSpec`. Use distinct keys for entries that repeat a side.
+
+- Test an empty table, a left-only table, and a right-only table.
+- For each side, test two entries on that side with and without an entry on the opposite side.
+- For each invalid table, check that one `ValueError` names each missing or repeated side.
+- Test left then right and right then left. Check the parsed order and look up both manipulators by side with `manipulator_for`.
+
 Files:
 
 - `simscale/robot/manipulator.py`
@@ -538,6 +549,9 @@ Files:
 | 001.10.1 | T1, T2, and T3 pass. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
 | 001.10.2 | T5 passes. | `uv run --locked python -m unittest discover -s tests -p test_manipulator.py` |
 | 001.10.3 | The baseline check passes. | `uv run --locked python scripts/checks/run_yam_baseline.py` |
+| 001.10.4 | For a missing or repeated side, `RobotSpec` raises one `ValueError` naming all missing and repeated sides during parsing. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
+| 001.10.5 | Both valid bimanual tables retain their input order. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
+| 001.10.6 | For both valid table orders, `manipulator_for` returns the correct manipulator for each side. | `uv run --locked python -m unittest discover -s tests -p test_robot_table.py` |
 
 ### Work item 001.11 YAM articulations from the table
 
