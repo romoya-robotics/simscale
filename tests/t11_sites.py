@@ -85,29 +85,28 @@ def _pattern_sites(path: str, source: str, values: set[tuple[int, int]]) -> Iter
 
 
 def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
-    expressions = set()
-    operands = set()
-    for node in nodes:
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            expressions.add(node)
-            operands.update((node.left, node.right))
-        elif isinstance(node, ast.JoinedStr):
-            expressions.add(node)
-        elif isinstance(node, ast.FormattedValue):
-            operands.add(node.value)
+    pending: list[tuple[ast.expr, bool]] = [
+        (node, False) for node in nodes if isinstance(node, (ast.BinOp, ast.JoinedStr))
+    ]
+    seen = set()
     built = set()
-    pending: list[tuple[ast.expr, ast.expr | None]] = [(node, None) for node in expressions - operands]
     while pending:
-        node, following = pending.pop()
+        node, dynamic = pending.pop()
+        if (node, dynamic) in seen:
+            continue
+        seen.add((node, dynamic))
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            pending.append((node.right, following))
-            pending.append((node.left, node.right))
+            pending.append((node.right, dynamic))
+            pending.append((node.left, not isinstance(node.right, ast.Constant)))
         elif isinstance(node, ast.JoinedStr):
-            pending.extend(zip(node.values, [*node.values[1:], following]))
-        elif isinstance(node, ast.FormattedValue):
-            pending.append((node.value, following))
+            for value in reversed(node.values):
+                pending.append((value, dynamic))
+                dynamic = isinstance(value, ast.FormattedValue)
+        elif isinstance(node, (ast.FormattedValue, ast.NamedExpr)):
+            pending.append((node.value, dynamic))
+        elif isinstance(node, ast.IfExp):
+            pending.extend(((node.body, dynamic), (node.orelse, dynamic)))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            dynamic = following is not None and not isinstance(following, ast.Constant)
             arm = node.value.startswith("_arm") and _boundary(node.value[4:5])
             if arm or (dynamic and node.value.endswith(("joint", "link_"))):
                 built.add(node)
@@ -126,20 +125,24 @@ def _number(node: ast.expr) -> bool:
 
 
 def _module_width_exceptions(path: str, module: ast.Module) -> Iterator[ast.AST]:
-    pending: list[ast.AST] = list(module.body)
+    pending: list[tuple[ast.AST, bool]] = [(module, False)]
     while pending:
-        statement = pending.pop()
-        match statement:
+        node, exempt = pending.pop()
+        match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                pending.extend((child, False) for child in ast.iter_child_nodes(node) if not isinstance(child, ast.stmt))
                 continue
+            case ast.Lambda():
+                node = node.args
             case ast.Assign([ast.Name(name)]) | ast.AnnAssign(ast.Name(name)) | ast.AugAssign(ast.Name(name)):
-                if (path, name) in NOT_WIDTHS and statement.value is not None:
-                    yield from ast.walk(statement)
-            case _:
-                pending.extend(
-                    child for child in ast.iter_child_nodes(statement)
-                    if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case))
-                )
+                if (path, name) in NOT_WIDTHS and node.value is not None:
+                    yield from ast.walk(node)
+                    continue
+            case ast.NamedExpr(ast.Name(name)) if (path, name) in NOT_WIDTHS:
+                exempt = True
+            case ast.Constant() if exempt:
+                yield node
+        pending.extend((child, exempt) for child in ast.iter_child_nodes(node))
 
 
 def _width_exceptions(path: str, nodes: Collection[ast.AST]) -> set[ast.AST]:
@@ -170,12 +173,21 @@ def sites(
     hits = []
     arm_patterns = set()
     for node in nodes:
-        if isinstance(node, ast.ImportFrom):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            first = 1 if isinstance(node, ast.Import) else 0
             for alias in node.names:
-                if alias.name in ARM_ATTRIBUTES:
-                    segment = StringIO(ast.get_source_segment(source, alias))
-                    name = next(tokenize.generate_tokens(segment.readline)).string
-                    hits.append(Site(path, alias.lineno, alias.col_offset, name, Reason.ATTRIBUTE))
+                if isinstance(node, ast.Import) and alias.asname is None:
+                    continue
+                parts = alias.name.split(".")
+                if ARM_ATTRIBUTES.isdisjoint(parts[first:]):
+                    continue
+                segment = StringIO(ast.get_source_segment(source, alias), newline=None)
+                names = (t for t in tokenize.generate_tokens(segment.readline) if t.type == tokenize.NAME)
+                for index, (part, token) in enumerate(zip(parts, names)):
+                    if index >= first and part in ARM_ATTRIBUTES:
+                        line, column = _position(token)
+                        offset = alias.col_offset if line == 1 else 0
+                        hits.append(Site(path, alias.lineno + line - 1, column + offset, token.string, Reason.ATTRIBUTE))
             continue
         if isinstance(node, ast.MatchClass):
             for name, pattern in zip(node.kwd_attrs, node.kwd_patterns, strict=True):

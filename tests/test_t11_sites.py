@@ -126,6 +126,10 @@ class SiteTest(unittest.TestCase):
             ("f\"{side}{'_arm'}\"", 9, "'_arm'"),
             ("f\"{'joint'}{i}\"", 3, "'joint'"), ("f\"{'link_'}{i}\"", 3, "'link_'"),
             ("f\"{f'joint'}{i}\"", 5, "joint"), ("f\"{prefix + 'link_'}{i}\"", 12, "'link_'"),
+            ("f\"{'joint' if ok else other}{i}\"", 3, "'joint'"),
+            ('(prefix := "link_") + str(i)', 11, '"link_"'),
+            ('side + (x if ok else "_arm")', 21, '"_arm"'),
+            ("f\"{(s := '_arm')}\"", 9, "'_arm'"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(scan(path, source), (Site(path, 1, column, fragment, Reason.BUILT),))
@@ -147,6 +151,7 @@ class SiteTest(unittest.TestCase):
             'f"{i}joint"', '"joint" + "s"', '"joint" * n', 'lookup("_arm") + key', 'f"{side}_arm²"',
             "f\"{lookup('_arm')}\"", "f\"{lookup('joint')}{i}\"", "f\"{'link_'}text{i}\"",
             "f\"{lookup(f'joint')}{i}\"", "f\"{prefix + 'joint'}text{i}\"",
+            '(x if "_arm" else lookup("joint")) + key', '(s := "_arm")', '"_arm" if ok else x',
         ):
             self.assertEqual(scan("scripts/test.py", source), (), source)
 
@@ -161,8 +166,17 @@ class SiteTest(unittest.TestCase):
         ):
             self.assertFalse(scan(path, f"{name}: int = 6"))
             self.assertEqual(scan(path, f"{name} += 6"), ())
-            local = f"def f(): {name} += 6"
-            self.assertEqual(scan(path, local), (Site(path, 1, len(local) - 1, "6", Reason.WIDTH),))
+            walrus = f"({name} := 6)"
+            self.assertEqual(scan(path, walrus), ())
+            for target, source in (
+                (path, f"def f(): {walrus}"), (path, f"def f(): {name} += 6"),
+                (path, f"class C: {walrus}"), (path, f"class C: {name} = 6"),
+                (path, f"lambda: {walrus}"), (path, f"({name} := (lambda: ({walrus}, 2)[1])())"),
+                (path, f"({name} := (lambda x=7: 6)())"),
+                (path, f"obj.{name} = 6"), (path, f"other = {name} = 6"),
+                (SCRIPT, walrus), (SCRIPT, f"{name} = 6"),
+            ):
+                self.assertEqual(scan(target, source), (Site(target, 1, source.index("6"), "6", Reason.WIDTH),), source)
             with self.subTest(path=path):
                 source = f"{name}: Literal[6] = 6"
                 self.assertEqual(scan(path, source), ())
@@ -170,18 +184,21 @@ class SiteTest(unittest.TestCase):
                     Site(SCRIPT, 1, source.index("6"), "6", Reason.WIDTH),
                     Site(SCRIPT, 1, source.rindex("6"), "6", Reason.WIDTH),
                 ))
-            for prefix in ("class C: ", "obj.", "other = ", ""):
-                target = path if prefix else "scripts/test.py"
-                source = f"{prefix}{name} = 6"
-                self.assertEqual(scan(target, source), (Site(target, 1, len(source) - 1, "6", Reason.WIDTH),))
 
     def test_module_width_exceptions_in_compound_statements(self):
         path = "simscale/sysid/numerics.py"
         for source in (
             "if enabled:\n    DAMPING_RETRIES = 6",
+            "DAMPING_RETRIES = (lambda: 6)()",
+            "DAMPING_RETRIES = (lambda: (tmp := 6))()",
             "for x in xs:\n    with lock:\n        DAMPING_RETRIES: int = 6",
             "try: fit()\nexcept ValueError: DAMPING_RETRIES = 6\nfinally: DAMPING_RETRIES = 7",
             "match mode:\n    case 'slow': DAMPING_RETRIES = 12",
+            "@decorate((DAMPING_RETRIES := 6))\ndef f(x=(DAMPING_RETRIES := 7)): pass",
+            "async def f(x: (DAMPING_RETRIES := 7)) -> (DAMPING_RETRIES := 12): pass",
+            "class C(int if (DAMPING_RETRIES := 6) else str): pass",
+            "other = lambda x=(DAMPING_RETRIES := 6): x",
+            "[(DAMPING_RETRIES := 6) for x in xs]",
         ):
             with self.subTest(source=source):
                 self.assertEqual(scan(path, source), ())
@@ -280,6 +297,7 @@ class SiteTest(unittest.TestCase):
 
     def test_allowed_text_and_attributes(self):
         for source in (
+            '"joint7"', '"link_0"', '"joint[1-7]"', '"camera_d406"',
             '"joint10"', '"link_7"', '"joint0"', '"LeftArms"', '"1right_arm"', '"joint1é"',
             '"αlink_5"', '"joint1²"', 'b"joint1"', "left_arm = 1", "r.left_arm_cfg", "r.right_arms",
             "r.LeftArm", "# r.left_arm and joint1",
@@ -306,6 +324,14 @@ class SiteTest(unittest.TestCase):
         self.assertEqual(scan(SCRIPT, source), (
             Site(SCRIPT, 1, 19, name, Reason.ATTRIBUTE), Site(SCRIPT, 2, 7, "right_arm", Reason.ATTRIBUTE),
         ))
+
+    def test_aliased_dotted_import_reads_attributes(self):
+        name = "\N{FULLWIDTH LATIN SMALL LETTER L}eft_arm"
+        for newline in ("\n", "\r", "\r\n"):
+            self.assertEqual(scan(SCRIPT, f"import Ω.{name}.\\{newline} Ω.right_arm as r"), (
+                Site(SCRIPT, 1, 10, name, Reason.ATTRIBUTE), Site(SCRIPT, 2, 4, "right_arm", Reason.ATTRIBUTE),
+            ))
+        self.assertEqual(scan(SCRIPT, "import left_arm.other as right_arm, robot.left_arm"), ())
 
     def test_class_patterns_read_attributes(self):
         source = (
