@@ -1,14 +1,17 @@
 import argparse
 import enum
 import fcntl
+import importlib.metadata
 import json
 import os
 import shutil
+import site
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
 from functools import partial
@@ -320,7 +323,49 @@ def golden_camera_args() -> tuple[str, ...]:
     return ()
 
 
-def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace, *, helper: Path | None = None) -> int:
+def golden_dependencies() -> Iterator[str]:
+    projects = ("simscale", "simscale_teleop", "joylo", "simscale_control")
+
+    def is_source(path: Path) -> bool:
+        if any((path / name).is_dir() for name in projects):
+            return True
+        return any(folder.name in ("simscale", "scripts", "packages") and (folder.parent / "simscale/__init__.py").is_file()
+                   for folder in (path, *path.parents))
+
+    live = {entry for entry in sys.path if is_source(Path(entry).resolve())}
+    for directory in site.getsitepackages():
+        yield directory
+        owned = {
+            item.name
+            for name in projects
+            for dist in importlib.metadata.distributions(name=name, path=[directory])
+            for item in dist.files if item.suffix == ".pth"
+        }
+        for file in sorted(Path(directory).glob("*.pth")):
+            if file.name not in owned and not file.name.startswith("."):
+                yield f"import site, sys; site.addpackage({directory!r}, {file.name!r}, set(sys.path) | {live!r})"
+
+
+def golden_python(root: Path) -> Path:
+    python = root / "bin/python"
+    python.parent.mkdir()
+    python.symlink_to(sys.executable)
+    home = Path(sys.executable).resolve().parent
+    (root / "pyvenv.cfg").write_text(f"home = {home}\ninclude-system-site-packages = false\n")
+    packages = root / "packages"
+    paths = (sysconfig.get_path("stdlib"), sysconfig.get_config_var("DESTSHARED"), root,
+             packages / "simscale_teleop", packages / "joylo", packages / "robot_control", root / "scripts/checks")
+    python.with_suffix("._pth").write_text("\n".join(map(str, paths)) + "\nimport site\n")
+    for name in ("python3", "python3.12"):
+        python.with_name(name).symlink_to("python")
+        python.with_name(name + "._pth").symlink_to("python._pth")
+    runtime = Path(site.getsitepackages([str(root)])[0])
+    runtime.mkdir(parents=True)
+    (runtime / "dependencies.pth").write_text("\n".join(golden_dependencies()))
+    return python
+
+
+def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace) -> int:
     with golden_files(write=True), tempfile.TemporaryDirectory() as temporary:
         assert_golden_code()
         root = Path(temporary)
@@ -330,18 +375,29 @@ def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace, 
         with tarfile.open(archive) as source:
             source.extractall(root, filter="data")
         script = Path("scripts/checks", Path(argv[0]).name)
-        (root / script.parent).mkdir(exist_ok=True)
-        for path in (script, script.with_name("check_common.py")):
-            shutil.copyfile(REPO_ROOT / path, root / path)
-        if helper is not None:
-            (root / script.parent / helper.name).symlink_to(helper.resolve())
-        paths = (".", "packages/simscale_teleop", "packages/joylo", os.getenv("PYTHONPATH"))
-        env = os.environ.copy()
-        env["PYTHONPATH"] = os.pathsep.join(filter(None, paths))
-        env["_SIMSCALE_GOLDEN_ROOT"] = str(root.resolve())
+        checks = REPO_ROOT / script.parent
+        target = root / script.parent
+        target.mkdir(exist_ok=True)
+        for path in checks.glob("*.py"):
+            shutil.copyfile(path, target / path.name)
+        demos = checks / "data/demos"
+        if demos.exists():
+            shutil.copytree(demos, target / "data/demos")
+        python = golden_python(root)
         output = root / "output"
-        code = subprocess.run([sys.executable, str(script), *argv[1:], "--output-dir", str(output)],
-                              cwd=root, env=env).returncode
+        env = dict(os.environ, PYTHONPATH="", __PYVENV_LAUNCHER__=str(python),
+                   _SIMSCALE_GOLDEN_ROOT=str(root.resolve()))
+        env.pop("PYTHONEXECUTABLE", None)
+        env.pop("PYTHONHOME", None)
+        with ExitStack() as resources:
+            bin_dir = str(python.parent)
+            if os.pathsep in bin_dir:
+                directory = os.open(root, os.O_RDONLY)
+                resources.callback(os.close, directory)
+                bin_dir = f"/proc/{os.getpid()}/fd/{directory}/bin"
+            env["PATH"] = os.pathsep.join([bin_dir, *os.get_exec_path(env)])
+            code = subprocess.run([sys.executable, str(script), *argv[1:], "--output-dir", str(output)],
+                                  cwd=root, env=env).returncode
         if code:
             return code
         assert_golden_code()

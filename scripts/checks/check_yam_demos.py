@@ -2,7 +2,6 @@ import argparse
 import importlib.metadata
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -18,7 +17,7 @@ import h5py
 import numpy as np
 
 OUTPUT_NAMES = ("yam_demos.npz",)
-CHECKS = Path(lerobot.__file__).resolve().parent
+CHECKS = Path(__file__).resolve().parent
 
 
 class Demo(Enum):
@@ -85,8 +84,7 @@ if __name__ == "__main__":
     if args.repeat:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     if args.write_golden:
-        with patch.dict(os.environ, PYTHONPATH=""):
-            raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args, helper=Path(lerobot.__file__)))
+        raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args))
     args.output_dir = check_common.create_output_dir(parser, args.output_dir)
     if args.demo is None:
         raise SystemExit(run_demos(args, flags))
