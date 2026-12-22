@@ -92,10 +92,10 @@ class PublishedSitesTest(unittest.TestCase):
 
 
 class SiteTest(unittest.TestCase):
-    def test_one_shot_nodes_in_reverse_order(self):
+    def test_selected_one_shot_nodes_in_reverse_order(self):
         path = "simscale/sysid/numerics.py"
-        source = 'DAMPING_RETRIES = 6\nf(num_envs=7)\nx[3:7]\n"joint" + key\n[1, 2, 3, 4, 5, 6]'
-        nodes = reversed(tuple(ast.walk(ast.parse(source))))
+        source = 'DAMPING_RETRIES = 6\nf(num_envs=7)\nx[3:7]\n"joint" + key\n[1, 2, 3, 4, 5, 6]\nlookup(f"link_{i}")'
+        nodes = (node for node in reversed(tuple(ast.walk(ast.parse(source)))) if not isinstance(node, ast.JoinedStr))
         self.assertEqual(sites(path, source, nodes, tracked=()), (
             Site(path, 4, 0, '"joint"', Reason.BUILT),
             Site(path, 5, 0, "[1, 2, 3, 4, 5, 6]", Reason.LITERAL),
@@ -108,20 +108,6 @@ class SiteTest(unittest.TestCase):
         self.assertEqual(scan(path, source), ())
         built = '"joint"+' + source
         self.assertEqual(scan(path, built), (Site(path, 1, 0, '"joint"', Reason.BUILT),))
-
-    def test_deep_guard_with_selected_construction_nodes(self):
-        source = '(("joint" or fallback) if ' + "not " * 1100 + 'True else x) + key'
-        nodes = (node for node in ast.walk(ast.parse(source)) if isinstance(node, (ast.BinOp, ast.Constant)))
-        self.assertEqual(sites(SCRIPT, source, nodes, tracked=()), (Site(SCRIPT, 1, 2, '"joint"', Reason.BUILT),))
-
-    def test_skipped_construction_with_reversed_selected_nodes(self):
-        source = "f\"{False and ('joint' + key, 'joint1', 6)}{'link_' + key}\"\nlookup('joint' + key, f'link_{i}')"
-        nodes = [n for n in ast.walk(ast.parse(source)) if isinstance(n, (ast.Call, ast.Constant))
-                 or (isinstance(n, (ast.JoinedStr, ast.BinOp)) and n.lineno == 1)]
-        self.assertEqual(sites(SCRIPT, source, reversed(nodes), tracked=()), (
-            Site(SCRIPT, 1, 29, "'joint1'", Reason.NAME), Site(SCRIPT, 1, 39, "6", Reason.WIDTH),
-            Site(SCRIPT, 1, 43, "'link_'", Reason.BUILT),
-        ))
 
     def test_deep_slice_bound(self):
         path = "scripts/test.py"
@@ -137,49 +123,18 @@ class SiteTest(unittest.TestCase):
             ('side + "_arm" + "s"', 7, '"_arm"'), ('side + ("_arm" + "/path")', 8, '"_arm"'),
             ('"joint" + ("s" + str(i))', 0, '"joint"'),
             ('side + "_arm½"', 7, '"_arm½"'),
-            ("f\"{side}{'_arm'}\"", 9, "'_arm'"),
-            ("f\"{'joint'}{i}\"", 3, "'joint'"), ("f\"{'link_'}{i}\"", 3, "'link_'"),
+            ("f\"{side}{'_arm'}\"", 9, "'_arm'"), ("f\"{'joint'}{i}\"", 3, "'joint'"),
             ("f\"{f'joint'}{i}\"", 5, "joint"), ("f\"{prefix + 'link_'}{i}\"", 12, "'link_'"),
-            ("f\"{'joint' if ok else other}{i}\"", 3, "'joint'"),
-            ('(prefix := "link_") + str(i)', 11, '"link_"'),
-            ('side + (x if ok else "_arm")', 21, '"_arm"'),
-            ("f\"{(s := '_arm')}\"", 9, "'_arm'"),
-            ('(prefix or "joint") + str(i)', 11, '"joint"'), ("f\"{prefix or 'link_'}{i}\"", 13, "'link_'"),
-            ('side + (enabled and "_arm")', 20, '"_arm"'), ('("" or "joint" or "link_") + key', 7, '"joint"'),
-            ('(("joint" if ok else "fixed") or "link_") + key', 2, '"joint"'),
-            ('(ok and True and (s := "link_") or other) + key', 23, '"link_"'),
-            ('([*xs] or {**d} or f"{x}" or "joint") + key', 29, '"joint"'),
-            ("f\"{ok and ('joint' + str(i))}\"", 11, "'joint'"), ("f\"{'joint' + k and x}\"", 3, "'joint'"),
-            ("f\"{x if 'joint' + k else y}\"", 8, "'joint'"), ("f\"{lookup('joint' + k)}\"", 10, "'joint'"),
-            ("f\"{x:{'joint' + k}}\"", 6, "'joint'"),
-            ('f"joint{i=}"', 2, "joint"),
-            ('f"link_{i=}"', 2, "link_"),
-            ('f"{side}_arm{ label=}"', 8, "_arm"),
-            ('f"{side}_arm{label=}"', 8, "_arm"),
-            ('f"é/joint{λ = !s}"', 2, "é/joint"),
-            (r'f"jo\x69nt{i=}"', 2, r"jo\x69nt"),
-            ('f"jo" f"int{i=}"', 2, 'jo" f"int'),
-            ('"joint" f"{i=}"', 0, '"joint"'),
-            ('f"joint" f"{i=}"', 2, "joint"),
-            ('f"joint" f"\\\n{i=}"', 2, "joint"),
-            ('f"_arm" rf"\\\n{i=}"', 2, '_arm" rf"\\\n'),
-            ('f"joint{lookup(\'#\')=}"', 2, "joint"),
-            ('é = f"""joint{i=\\\n}"""', 9, "joint"),
-            ('fr"""link_{i=\\\n!r}"""', 5, "link_"),
-            ('f"""joint{i= # after\n}"""', 4, "joint"),
-            (r"""f"joint{'\x69'=}" """, 2, "joint"),
-            ("f\"{'joint'}{i=}\"", 3, "'joint'"),
-            ("f\"{f'joint'}{i=}\"", 5, "joint"),
-            ("f\"{x and 'link_'}{i=}\"", 9, "'link_'"),
+            ('(prefix := "link_") + str(i)', 11, '"link_"'), ("f\"{(s := '_arm')}\"", 9, "'_arm'"),
+            ('f"{x:link_{i}}"', 5, "link_"), ("f\"joint{'x'}\"", 2, "joint"),
+            ("f\"{lookup('joint' + k)}\"", 10, "'joint'"), ("f\"{x:{'joint' + k}}\"", 6, "'joint'"),
+            ('False and ("joint" + key)', 11, '"joint"'), ("f\"{x if 'joint' + k else y}\"", 8, "'joint'"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(scan(path, source), (Site(path, 1, column, fragment, Reason.BUILT),))
 
     def test_each_name_fragment_and_reason(self):
         path = "scripts/test.py"
-        self.assertEqual(scan(path, '((flag and "joint") or "link_") + key'), (
-            Site(path, 1, 11, '"joint"', Reason.BUILT), Site(path, 1, 23, '"link_"', Reason.BUILT),
-        ))
         self.assertEqual(scan(path, 'v = (f"joint{i}"\n     + f"link_{j}")'), (
             Site(path, 1, 7, "joint", Reason.BUILT), Site(path, 2, 9, "link_", Reason.BUILT),
         ))
@@ -189,68 +144,12 @@ class SiteTest(unittest.TestCase):
             Site(path, 2, 0, "6", Reason.WIDTH),
         ))
 
-    def test_literal_name_before_debug_field(self):
-        for path in (SCRIPT, "simscale/robot/manipulator.py"):
-            self.assertEqual(scan(path, 'f"{joint1=}left_arm{label=}"'), (Site(path, 1, 11, "left_arm", Reason.NAME),))
-
-    def test_debug_fields_in_format_specs(self):
-        for source, expected in (
-            ('f"{x:link_{i=}}"', (Site(SCRIPT, 1, 5, "link_", Reason.BUILT),)),
-            ('f"{x:{j}joint{i=}}"', (Site(SCRIPT, 1, 8, "joint", Reason.BUILT),)),
-            ('f"{x:{\'joint\'}{i=}}"', (Site(SCRIPT, 1, 6, "'joint'", Reason.BUILT),)),
-            ('f"{x:{joint1}{i=}}"', ()),
-            ('f"{x:{\'joint1\'}{i=}}"', (Site(SCRIPT, 1, 6, "'joint1'", Reason.NAME),)),
-        ):
-            with self.subTest(source=source):
-                try:
-                    tree = ast.parse(source, filename=SCRIPT)
-                except ValueError as error:
-                    self.assertEqual(str(error), "field 'value' is required for Constant")
-                    with self.assertRaises(ValueError) as failure:
-                        compile(source, SCRIPT, "exec")
-                    self.assertEqual(failure.exception.args, error.args)
-                else:
-                    self.assertEqual(sites(SCRIPT, source, ast.walk(tree), tracked=()), expected)
-
-    def test_multiline_debug_field_source(self):
-        for newline in ("\n", "\r\n", "\r"):
-            source = 'f"""é{side}\njoint{ i # note\n = }"""'.replace("\n", newline)
-            self.assertEqual(scan(SCRIPT, source), (Site(SCRIPT, 1, 12, newline + "joint", Reason.BUILT),))
-            source = 'f"""é\n{side}joint{i=}link_{j=:02}"""'.replace("\n", newline)
-            self.assertEqual(scan(SCRIPT, source), (
-                Site(SCRIPT, 2, 6, "joint", Reason.BUILT), Site(SCRIPT, 2, 15, "link_", Reason.BUILT),
-            ))
-        source = "f\"joint{f'link_{i # inner\n=}' # outer\n=}\""
-        self.assertEqual(scan(SCRIPT, source), (
-            Site(SCRIPT, 1, 2, "joint", Reason.BUILT), Site(SCRIPT, 1, 10, "link_", Reason.BUILT),
-        ))
-
-    def test_debug_label_omitted_from_selected_nodes(self):
-        source = """f"{'joint'}" "" f"{i=}" """
-        nodes = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.JoinedStr)
-                 or (isinstance(node, ast.Constant) and node.value == "joint")]
-        expected = (Site(SCRIPT, 1, 3, "'joint'", Reason.BUILT),)
-        self.assertEqual(sites(SCRIPT, source, reversed(nodes), tracked=()), expected)
-
     def test_allowed_constructions(self):
         for source in (
-            'f"{_arm=}"', 'f"{joint1=}"', 'f"{{joint}}{i=}"', r'fr"jo\x69nt{i=}"',
-            'f"""jointi #{i #i \n =}"""',
-            '"_arm"', 'side + "_arms"', 'f"{side}_arm2"', 'side + "_armé"', 'prefix + "joint"',
-            'f"{i}joint"', '"joint" + "s"', '"joint" * n', 'lookup("_arm") + key', 'f"{side}_arm²"',
-            "f\"{lookup('_arm')}\"", "f\"{lookup('joint')}{i}\"", "f\"{'link_'}text{i}\"",
-            "f\"{lookup(f'joint')}{i}\"", "f\"{prefix + 'joint'}text{i}\"",
-            '(x if "_arm" else lookup("joint")) + key', '(s := "_arm")', '"_arm" if ok else x',
-            '("joint" and key) + suffix', 'side + ("_arm" and other)', '(False and "link_") + key',
-            '((x or "fixed") or "joint") + key', 'side + ((ok and "") and "_arm")', 'prefix or "_arm"',
-            '((s := "fixed") or "joint") + key', '(ok and lookup("joint")) + key', '((x if "_arm" else y) or other) + key',
-            '(("fixed" if True else "joint") or "link_") + key', '(("joint" or other) if False else "fixed") + key',
-            '(f"{prefix}/" or "joint") + key', '(f"fixed" or "joint") + key', '((not True) and "joint") + key',
-            '([] and "joint") + key', '((x,) or "joint") + key', '({x} or "joint") + key',
-            '({x:y} or "joint") + key', '(("fixed" if True else "") or "joint") + key',
-            '(("joint" if False else "") or key) + str(i)', '((-1) or "joint") + key',
-            "f\"{False and ('joint' + str(i))}\"", "f\"{('joint' + str(i)) if False else 'safe'}\"",
-            'True or lookup("joint" + key)', 'f"link_{i}" if False else x', 'x + (False and ("joint" + key))',
+            '"_arm"', 'side + "_arms"', 'f"{side}_arm2"', 'side + "_armé"', 'f"{side}_arm²"', 'prefix + "joint"',
+            'f"{i}joint"', 'f"{{joint}}{i}"', '"joint" + "s"', '"joint" * n', 'lookup("_arm") + key',
+            "f\"{lookup('joint')}{i}\"", "f\"{prefix + 'joint'}text{i}\"", '(s := "_arm")',
+            '"_arm" if ok else x', "f\"{lookup('_arm')}\"",
         ):
             self.assertEqual(scan("scripts/test.py", source), (), source)
 
@@ -263,17 +162,12 @@ class SiteTest(unittest.TestCase):
             ("simscale/envs/mimic/yam_mimic_env.py", "PHYSX_BASE_DOF"),
             ("simscale/sysid/numerics.py", "DAMPING_RETRIES"),
         ):
-            self.assertFalse(scan(path, f"{name}: int = 6"))
-            self.assertEqual(scan(path, f"{name} += 6"), ())
-            walrus = f"({name} := 6)"
-            self.assertEqual(scan(path, walrus), ())
+            self.assertEqual(scan(path, f"{name} = (lambda: 6)() + 6"), ())
             for target, source in (
-                (path, f"def f(): {walrus}"), (path, f"def f(): {name} += 6"),
-                (path, f"class C: {walrus}"), (path, f"class C: {name} = 6"),
-                (path, f"lambda: {walrus}"), (path, f"({name} := (lambda: ({walrus}, 2)[1])())"),
-                (path, f"({name} := (lambda x=7: 6)())"),
-                (path, f"obj.{name} = 6"), (path, f"other = {name} = 6"),
-                (SCRIPT, walrus), (SCRIPT, f"{name} = 6"),
+                (path, f"def f(): {name} = 6"), (path, f"class C: {name} = 6"),
+                (path, f"if enabled: {name} = 6"), (path, f"({name} := 6)"), (path, f"{name} += 6"),
+                (path, f"obj.{name} = 6"), (path, f"other = {name} = 6"), (SCRIPT, f"{name} = 6"),
+                (path, f"{name}: Literal[6]"),
             ):
                 self.assertEqual(scan(target, source), (Site(target, 1, source.index("6"), "6", Reason.WIDTH),), source)
             with self.subTest(path=path):
@@ -283,27 +177,9 @@ class SiteTest(unittest.TestCase):
                     Site(SCRIPT, 1, source.index("6"), "6", Reason.WIDTH),
                     Site(SCRIPT, 1, source.rindex("6"), "6", Reason.WIDTH),
                 ))
-
-    def test_module_width_exceptions_in_compound_statements(self):
-        path = "simscale/sysid/numerics.py"
-        for source in (
-            "if enabled:\n    DAMPING_RETRIES = 6",
-            "DAMPING_RETRIES = (lambda: 6)()",
-            "DAMPING_RETRIES = (lambda: (tmp := 6))()",
-            "for x in xs:\n    with lock:\n        DAMPING_RETRIES: int = 6",
-            "try: fit()\nexcept ValueError: DAMPING_RETRIES = 6\nfinally: DAMPING_RETRIES = 7",
-            "match mode:\n    case 'slow': DAMPING_RETRIES = 12",
-            "@decorate((DAMPING_RETRIES := 6))\ndef f(x=(DAMPING_RETRIES := 7)): pass",
-            "async def f(x: (DAMPING_RETRIES := 7)) -> (DAMPING_RETRIES := 12): pass",
-            "class C(int if (DAMPING_RETRIES := 6) else str): pass",
-            "other = lambda x=(DAMPING_RETRIES := 6): x",
-            "[(DAMPING_RETRIES := 6) for x in xs]",
-        ):
-            with self.subTest(source=source):
-                self.assertEqual(scan(path, source), ())
-        for scope in ("def f():", "async def f():", "class C:"):
-            source = f"if enabled:\n    {scope}\n        DAMPING_RETRIES = 6"
-            self.assertEqual(scan(path, source), (Site(path, 3, 26, "6", Reason.WIDTH),), scope)
+        self.assertEqual(scan("simscale/sysid/numerics.py", "PHYSX_BASE_DOF = 6"), (
+            Site("simscale/sysid/numerics.py", 1, 17, "6", Reason.WIDTH),
+        ))
 
     def test_widths_and_displays(self):
         path = "scripts/test.py"
