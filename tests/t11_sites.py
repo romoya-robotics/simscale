@@ -153,22 +153,6 @@ def sites(
     hits = []
     arm_patterns = set()
     for node in nodes:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            first = 1 if isinstance(node, ast.Import) else 0
-            for alias in node.names:
-                if isinstance(node, ast.Import) and alias.asname is None:
-                    continue
-                parts = alias.name.split(".")
-                if ARM_ATTRIBUTES.isdisjoint(parts[first:]):
-                    continue
-                segment = StringIO(ast.get_source_segment(source, alias), newline=None)
-                names = (t for t in tokenize.generate_tokens(segment.readline) if t.type == tokenize.NAME)
-                for index, (part, token) in enumerate(zip(parts, names)):
-                    if index >= first and part in ARM_ATTRIBUTES:
-                        line, column = _position(token)
-                        offset = alias.col_offset if line == 1 else 0
-                        hits.append(Site(path, alias.lineno + line - 1, column + offset, token.string, Reason.ATTRIBUTE))
-            continue
         if isinstance(node, ast.MatchClass):
             for name, pattern in zip(node.kwd_attrs, node.kwd_patterns, strict=True):
                 if name in ARM_ATTRIBUTES:
