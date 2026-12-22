@@ -152,6 +152,25 @@ class SiteTest(unittest.TestCase):
             ("f\"{ok and ('joint' + str(i))}\"", 11, "'joint'"), ("f\"{'joint' + k and x}\"", 3, "'joint'"),
             ("f\"{x if 'joint' + k else y}\"", 8, "'joint'"), ("f\"{lookup('joint' + k)}\"", 10, "'joint'"),
             ("f\"{x:{'joint' + k}}\"", 6, "'joint'"),
+            ('f"joint{i=}"', 2, "joint"),
+            ('f"link_{i=}"', 2, "link_"),
+            ('f"{side}_arm{ label=}"', 8, "_arm"),
+            ('f"{side}_arm{label=}"', 8, "_arm"),
+            ('f"é/joint{λ = !s}"', 2, "é/joint"),
+            (r'f"jo\x69nt{i=}"', 2, r"jo\x69nt"),
+            ('f"jo" f"int{i=}"', 2, 'jo" f"int'),
+            ('"joint" f"{i=}"', 0, '"joint"'),
+            ('f"joint" f"{i=}"', 2, "joint"),
+            ('f"joint" f"\\\n{i=}"', 2, "joint"),
+            ('f"_arm" rf"\\\n{i=}"', 2, '_arm" rf"\\\n'),
+            ('f"joint{lookup(\'#\')=}"', 2, "joint"),
+            ('é = f"""joint{i=\\\n}"""', 9, "joint"),
+            ('fr"""link_{i=\\\n!r}"""', 5, "link_"),
+            ('f"""joint{i= # after\n}"""', 4, "joint"),
+            (r"""f"joint{'\x69'=}" """, 2, "joint"),
+            ("f\"{'joint'}{i=}\"", 3, "'joint'"),
+            ("f\"{f'joint'}{i=}\"", 5, "joint"),
+            ("f\"{x and 'link_'}{i=}\"", 9, "'link_'"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(scan(path, source), (Site(path, 1, column, fragment, Reason.BUILT),))
@@ -170,8 +189,53 @@ class SiteTest(unittest.TestCase):
             Site(path, 2, 0, "6", Reason.WIDTH),
         ))
 
+    def test_literal_name_before_debug_field(self):
+        for path in (SCRIPT, "simscale/robot/manipulator.py"):
+            self.assertEqual(scan(path, 'f"{joint1=}left_arm{label=}"'), (Site(path, 1, 11, "left_arm", Reason.NAME),))
+
+    def test_debug_fields_in_format_specs(self):
+        for source, expected in (
+            ('f"{x:link_{i=}}"', (Site(SCRIPT, 1, 5, "link_", Reason.BUILT),)),
+            ('f"{x:{j}joint{i=}}"', (Site(SCRIPT, 1, 8, "joint", Reason.BUILT),)),
+            ('f"{x:{\'joint\'}{i=}}"', (Site(SCRIPT, 1, 6, "'joint'", Reason.BUILT),)),
+            ('f"{x:{joint1}{i=}}"', ()),
+            ('f"{x:{\'joint1\'}{i=}}"', (Site(SCRIPT, 1, 6, "'joint1'", Reason.NAME),)),
+        ):
+            with self.subTest(source=source):
+                try:
+                    tree = ast.parse(source, filename=SCRIPT)
+                except ValueError as error:
+                    self.assertEqual(str(error), "field 'value' is required for Constant")
+                    with self.assertRaises(ValueError) as failure:
+                        compile(source, SCRIPT, "exec")
+                    self.assertEqual(failure.exception.args, error.args)
+                else:
+                    self.assertEqual(sites(SCRIPT, source, ast.walk(tree), tracked=()), expected)
+
+    def test_multiline_debug_field_source(self):
+        for newline in ("\n", "\r\n", "\r"):
+            source = 'f"""é{side}\njoint{ i # note\n = }"""'.replace("\n", newline)
+            self.assertEqual(scan(SCRIPT, source), (Site(SCRIPT, 1, 12, newline + "joint", Reason.BUILT),))
+            source = 'f"""é\n{side}joint{i=}link_{j=:02}"""'.replace("\n", newline)
+            self.assertEqual(scan(SCRIPT, source), (
+                Site(SCRIPT, 2, 6, "joint", Reason.BUILT), Site(SCRIPT, 2, 15, "link_", Reason.BUILT),
+            ))
+        source = "f\"joint{f'link_{i # inner\n=}' # outer\n=}\""
+        self.assertEqual(scan(SCRIPT, source), (
+            Site(SCRIPT, 1, 2, "joint", Reason.BUILT), Site(SCRIPT, 1, 10, "link_", Reason.BUILT),
+        ))
+
+    def test_debug_label_omitted_from_selected_nodes(self):
+        source = """f"{'joint'}" "" f"{i=}" """
+        nodes = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.JoinedStr)
+                 or (isinstance(node, ast.Constant) and node.value == "joint")]
+        expected = (Site(SCRIPT, 1, 3, "'joint'", Reason.BUILT),)
+        self.assertEqual(sites(SCRIPT, source, reversed(nodes), tracked=()), expected)
+
     def test_allowed_constructions(self):
         for source in (
+            'f"{_arm=}"', 'f"{joint1=}"', 'f"{{joint}}{i=}"', r'fr"jo\x69nt{i=}"',
+            'f"""jointi #{i #i \n =}"""',
             '"_arm"', 'side + "_arms"', 'f"{side}_arm2"', 'side + "_armé"', 'prefix + "joint"',
             'f"{i}joint"', '"joint" + "s"', '"joint" * n', 'lookup("_arm") + key', 'f"{side}_arm²"',
             "f\"{lookup('_arm')}\"", "f\"{lookup('joint')}{i}\"", "f\"{'link_'}text{i}\"",

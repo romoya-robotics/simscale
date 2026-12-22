@@ -5,7 +5,7 @@ from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from io import StringIO
-from itertools import pairwise
+from itertools import accumulate, pairwise
 
 YAM_NAME = re.compile(
     r"(?:joint[1-6]|rootJoint_arm|link_[1-6]|camera_(?:mount|frame|d405)|"
@@ -115,7 +115,68 @@ def _guard_truth(root: ast.expr, truth: dict[ast.expr, bool | None]) -> bool | N
     return truth[root]
 
 
-def _built_names(selected: set[ast.AST]) -> set[ast.Constant]:
+def _debug_label(field: str, raw: bool) -> str:
+    """Python patch releases differ in how they process comments and escapes in debug labels."""
+    if "#" not in field and "\\" not in field:
+        return field
+    opening = 'rf"{ ' if raw else 'f"{ '
+    label = ast.parse(opening + field + '}"', mode="eval").body.values[0]
+    return label.value[1:]
+
+
+def _debug_literals(source: str, nodes: Collection[ast.AST]) -> dict[ast.Constant, ast.Constant]:
+    """Python 3.12 merges a debug field's label into the preceding f-string constant."""
+    if "{" not in source or not re.search(r"=\s*[!:}#\\]", source):
+        return {}
+    constants = {
+        (node.end_lineno, node.end_col_offset): node
+        for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    stream = StringIO(source, newline=None)
+    text = stream.getvalue()
+    lines = text.split("\n")
+    offsets = list(accumulate((len(line) + 1 for line in lines), initial=0))
+    literals = {}
+    braces = []
+    raw = []
+    previous = None
+    literal_end = None
+    for token in tokenize.generate_tokens(stream.readline):
+        if token.type in (tokenize.COMMENT, tokenize.NL):
+            continue
+        if previous and previous.type == tokenize.FSTRING_MIDDLE and (raw[-1] or previous.string.replace("\\\n", "")):
+            literal_end = _position(token)
+        if token.type == tokenize.FSTRING_START:
+            raw.append("r" in token.string.lower())
+        elif token.type == tokenize.FSTRING_END:
+            raw.pop()
+        elif token.type == tokenize.STRING:
+            line, column = token.end
+            literal_end = line, len(lines[line - 1][:column].encode())
+        elif token.type == tokenize.OP:
+            offset = offsets[token.start[0] - 1] + token.start[1]
+            if token.string == "{":
+                braces.append((offset + 1, literal_end))
+            elif token.string in ("!", ":", "}") and previous and previous.exact_type == tokenize.EQUAL:
+                if (node := constants.get(_position(token))) is not None:
+                    start, end = braces[-1]
+                    literal = ast.copy_location(ast.Constant(""), node)
+                    if end is not None and (node.lineno, node.col_offset) < end:
+                        suffix = _debug_label(text[start:offset], raw[-1])
+                        literal.value = node.value.removesuffix(suffix)
+                        literal.end_lineno, literal.end_col_offset = end
+                    literals[node] = literal
+            if token.string == "}":
+                braces.pop()
+        previous = token
+    return literals
+
+
+def _string_literals(
+    path: str, source: str, selected: set[ast.AST]
+) -> tuple[dict[ast.Constant, ast.Constant], set[ast.Constant]]:
+    if path == "simscale/robot/manipulator.py":
+        return _debug_literals(source, selected), set()
     truth: dict[ast.expr, bool | None] = {}
     descendants = set()
     stack = list(selected)
@@ -123,6 +184,7 @@ def _built_names(selected: set[ast.AST]) -> set[ast.Constant]:
         children = set(ast.iter_child_nodes(stack.pop()))
         descendants.update(children)
         stack.extend(children - selected)
+    literals = _debug_literals(source, selected | descendants)
     pending: list[tuple[ast.AST, bool | None]] = [(root, None) for root in selected - descendants]
     built = set()
     while pending:
@@ -133,6 +195,8 @@ def _built_names(selected: set[ast.AST]) -> set[ast.Constant]:
             pending.append((node.left, not isinstance(node.right, ast.Constant)))
         elif active and isinstance(node, ast.JoinedStr):
             for value in reversed(node.values):
+                if isinstance(value, ast.Constant) and not literals.get(value, value).value:
+                    continue
                 pending.append((value, bool(dynamic)))
                 dynamic = isinstance(value, ast.FormattedValue)
         elif isinstance(node, (ast.FormattedValue, ast.NamedExpr)):
@@ -153,12 +217,13 @@ def _built_names(selected: set[ast.AST]) -> set[ast.Constant]:
                 if value_truth is short_circuit:
                     break
         elif dynamic is not None and isinstance(node, ast.Constant) and isinstance(node.value, str):
+            node = literals.get(node, node)
             arm = node.value.startswith("_arm") and _boundary(node.value[4:5])
             if arm or (dynamic and node.value.endswith(("joint", "link_"))):
                 built.add(node)
         else:
             pending.extend((child, None) for child in ast.iter_child_nodes(node))
-    return built
+    return literals, built
 
 
 def _number(node: ast.expr) -> bool:
@@ -214,7 +279,7 @@ def sites(
         return ()
     nodes = tuple(nodes)
     ignored = _width_exceptions(path, nodes)
-    built = set() if path == "simscale/robot/manipulator.py" else _built_names(set(nodes))
+    literals, built = _string_literals(path, source, set(nodes))
     tuple_indices = {
         node.slice: node for node in nodes if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Tuple)
     }
@@ -244,6 +309,7 @@ def sites(
             continue
         reasons = []
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            node = literals.get(node, node)
             if _has_name(node.value):
                 reasons.append(Reason.NAME)
             if node in built:
