@@ -109,6 +109,11 @@ class SiteTest(unittest.TestCase):
         built = '"joint"+' + source
         self.assertEqual(scan(path, built), (Site(path, 1, 0, '"joint"', Reason.BUILT),))
 
+    def test_deep_guard_with_selected_construction_nodes(self):
+        source = '(("joint" or fallback) if ' + "not " * 1100 + 'True else x) + key'
+        nodes = (node for node in ast.walk(ast.parse(source)) if isinstance(node, (ast.BinOp, ast.Constant)))
+        self.assertEqual(sites(SCRIPT, source, nodes, tracked=()), (Site(SCRIPT, 1, 2, '"joint"', Reason.BUILT),))
+
     def test_deep_slice_bound(self):
         path = "scripts/test.py"
         source = "x[" + "i*" * 400 + "i:7]"
@@ -130,12 +135,20 @@ class SiteTest(unittest.TestCase):
             ('(prefix := "link_") + str(i)', 11, '"link_"'),
             ('side + (x if ok else "_arm")', 21, '"_arm"'),
             ("f\"{(s := '_arm')}\"", 9, "'_arm'"),
+            ('(prefix or "joint") + str(i)', 11, '"joint"'), ("f\"{prefix or 'link_'}{i}\"", 13, "'link_'"),
+            ('side + (enabled and "_arm")', 20, '"_arm"'), ('("" or "joint" or "link_") + key', 7, '"joint"'),
+            ('(("joint" if ok else "fixed") or "link_") + key', 2, '"joint"'),
+            ('(ok and True and (s := "link_") or other) + key', 23, '"link_"'),
+            ('([*xs] or {**d} or f"{x}" or "joint") + key', 29, '"joint"'),
         ):
             with self.subTest(source=source):
                 self.assertEqual(scan(path, source), (Site(path, 1, column, fragment, Reason.BUILT),))
 
     def test_each_name_fragment_and_reason(self):
         path = "scripts/test.py"
+        self.assertEqual(scan(path, '((flag and "joint") or "link_") + key'), (
+            Site(path, 1, 11, '"joint"', Reason.BUILT), Site(path, 1, 23, '"link_"', Reason.BUILT),
+        ))
         self.assertEqual(scan(path, 'v = (f"joint{i}"\n     + f"link_{j}")'), (
             Site(path, 1, 7, "joint", Reason.BUILT), Site(path, 2, 9, "link_", Reason.BUILT),
         ))
@@ -152,6 +165,14 @@ class SiteTest(unittest.TestCase):
             "f\"{lookup('_arm')}\"", "f\"{lookup('joint')}{i}\"", "f\"{'link_'}text{i}\"",
             "f\"{lookup(f'joint')}{i}\"", "f\"{prefix + 'joint'}text{i}\"",
             '(x if "_arm" else lookup("joint")) + key', '(s := "_arm")', '"_arm" if ok else x',
+            '("joint" and key) + suffix', 'side + ("_arm" and other)', '(False and "link_") + key',
+            '((x or "fixed") or "joint") + key', 'side + ((ok and "") and "_arm")', 'prefix or "_arm"',
+            '((s := "fixed") or "joint") + key', '(ok and lookup("joint")) + key', '((x if "_arm" else y) or other) + key',
+            '(("fixed" if True else "joint") or "link_") + key', '(("joint" or other) if False else "fixed") + key',
+            '(f"{prefix}/" or "joint") + key', '(f"fixed" or "joint") + key', '((not True) and "joint") + key',
+            '([] and "joint") + key', '((x,) or "joint") + key', '({x} or "joint") + key',
+            '({x:y} or "joint") + key', '(("fixed" if True else "") or "joint") + key',
+            '(("joint" if False else "") or key) + str(i)', '((-1) or "joint") + key',
         ):
             self.assertEqual(scan("scripts/test.py", source), (), source)
 

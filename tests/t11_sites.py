@@ -84,7 +84,39 @@ def _pattern_sites(path: str, source: str, values: set[tuple[int, int]]) -> Iter
             keyword = None
 
 
+def _guard_truth(root: ast.expr, truth: dict[ast.expr, bool | None]) -> bool | None:
+    pending = [(root, False)]
+    while pending:
+        node, ready = pending.pop()
+        if node in truth:
+            continue
+        match node:
+            case ast.BoolOp() | ast.NamedExpr() | ast.IfExp() | ast.UnaryOp(ast.Not()) if not ready:
+                pending.append((node, True))
+                pending.extend((child, False) for child in ast.iter_child_nodes(node) if isinstance(child, ast.expr))
+            case ast.Constant(value) | ast.UnaryOp(ast.UAdd() | ast.USub(), ast.Constant(value)):
+                truth[node] = bool(value)
+            case ast.List(items) | ast.Tuple(items) | ast.Set(items) | ast.Dict(items) | ast.JoinedStr(items):
+                fixed = any(item is not None and not isinstance(item, (ast.Starred, ast.FormattedValue)) for item in items)
+                truth[node] = fixed if fixed or not items else None
+            case ast.UnaryOp(ast.Not(), operand):
+                truth[node] = None if truth[operand] is None else not truth[operand]
+            case ast.NamedExpr(_, value):
+                truth[node] = truth[value]
+            case ast.IfExp(test, body, other):
+                selected = body if truth[test] else other
+                truth[node] = truth[selected] if truth[test] is not None or truth[body] is truth[other] else None
+            case ast.BoolOp(op, values):
+                short_circuit = isinstance(op, ast.Or)
+                states = {truth[value] for value in values}
+                truth[node] = short_circuit if short_circuit in states else None if None in states else not short_circuit
+            case _:
+                truth[node] = None
+    return truth[root]
+
+
 def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
+    truth: dict[ast.expr, bool | None] = {}
     pending: list[tuple[ast.expr, bool]] = [
         (node, False) for node in nodes if isinstance(node, (ast.BinOp, ast.JoinedStr))
     ]
@@ -105,7 +137,17 @@ def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
         elif isinstance(node, (ast.FormattedValue, ast.NamedExpr)):
             pending.append((node.value, dynamic))
         elif isinstance(node, ast.IfExp):
-            pending.extend(((node.body, dynamic), (node.orelse, dynamic)))
+            test = _guard_truth(node.test, truth)
+            branches = ((node.body, True), (node.orelse, False))
+            pending.extend((result, dynamic) for result, condition in branches if test in (None, condition))
+        elif isinstance(node, ast.BoolOp):
+            short_circuit = isinstance(node.op, ast.Or)
+            for value in node.values:
+                value_truth = _guard_truth(value, truth)
+                if value_truth is not False and (short_circuit or value is node.values[-1]):
+                    pending.append((value, dynamic))
+                if value_truth is short_circuit:
+                    break
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             arm = node.value.startswith("_arm") and _boundary(node.value[4:5])
             if arm or (dynamic and node.value.endswith(("joint", "link_"))):
