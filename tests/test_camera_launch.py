@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from argparse import Namespace
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,13 +18,15 @@ class LaunchReached(Exception):
 
 
 class CameraLaunchTest(unittest.TestCase):
-    def test_overlay_golden_camera_options(self):
+    def test_golden_camera_options(self):
         repo = Path(__file__).resolve().parents[1]
-        script = repo / "scripts/checks/check_yam_overlays.py"
+        checks = repo / "scripts/checks"
         self.enterContext(patch.object(sys, "dont_write_bytecode", True))
-        self.enterContext(patch.object(sys, "path", [str(script.parent), *sys.path]))
-        for root, expected in (("", ""), (str(repo), f"{PRESENT}=false")):
-            with self.subTest(root=root), tempfile.TemporaryDirectory() as temporary:
+        self.enterContext(patch.object(sys, "path", [str(checks), *sys.path]))
+        cases = (("", ""), (str(repo), f"{PRESENT}=false"))
+        for name, (root, expected) in product(("overlays", "policy"), cases):
+            script = checks / f"check_yam_{name}.py"
+            with self.subTest(name=name, root=root), tempfile.TemporaryDirectory() as temporary:
                 output = Path(temporary) / "output"
                 self.assertTrue(output.resolve().is_relative_to(Path(temporary).resolve()))
                 with (
