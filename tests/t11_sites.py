@@ -115,28 +115,32 @@ def _guard_truth(root: ast.expr, truth: dict[ast.expr, bool | None]) -> bool | N
     return truth[root]
 
 
-def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
+def _built_names(selected: set[ast.AST]) -> set[ast.Constant]:
     truth: dict[ast.expr, bool | None] = {}
-    pending: list[tuple[ast.expr, bool]] = [
-        (node, False) for node in nodes if isinstance(node, (ast.BinOp, ast.JoinedStr))
-    ]
-    seen = set()
+    descendants = set()
+    stack = list(selected)
+    while stack:
+        children = set(ast.iter_child_nodes(stack.pop()))
+        descendants.update(children)
+        stack.extend(children - selected)
+    pending: list[tuple[ast.AST, bool | None]] = [(root, None) for root in selected - descendants]
     built = set()
     while pending:
         node, dynamic = pending.pop()
-        if (node, dynamic) in seen:
-            continue
-        seen.add((node, dynamic))
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            pending.append((node.right, dynamic))
+        active = dynamic is not None or node in selected
+        if active and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            pending.append((node.right, bool(dynamic)))
             pending.append((node.left, not isinstance(node.right, ast.Constant)))
-        elif isinstance(node, ast.JoinedStr):
+        elif active and isinstance(node, ast.JoinedStr):
             for value in reversed(node.values):
-                pending.append((value, dynamic))
+                pending.append((value, bool(dynamic)))
                 dynamic = isinstance(value, ast.FormattedValue)
         elif isinstance(node, (ast.FormattedValue, ast.NamedExpr)):
             pending.append((node.value, dynamic))
+            if isinstance(node, ast.FormattedValue) and node.format_spec is not None:
+                pending.append((node.format_spec, None))
         elif isinstance(node, ast.IfExp):
+            pending.append((node.test, None))
             test = _guard_truth(node.test, truth)
             branches = ((node.body, True), (node.orelse, False))
             pending.extend((result, dynamic) for result, condition in branches if test in (None, condition))
@@ -144,14 +148,16 @@ def _built_names(nodes: Collection[ast.AST]) -> set[ast.Constant]:
             short_circuit = isinstance(node.op, ast.Or)
             for value in node.values:
                 value_truth = _guard_truth(value, truth)
-                if value_truth is not False and (short_circuit or value is node.values[-1]):
-                    pending.append((value, dynamic))
+                result = value_truth is not False and (short_circuit or value is node.values[-1])
+                pending.append((value, dynamic if result else None))
                 if value_truth is short_circuit:
                     break
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+        elif dynamic is not None and isinstance(node, ast.Constant) and isinstance(node.value, str):
             arm = node.value.startswith("_arm") and _boundary(node.value[4:5])
             if arm or (dynamic and node.value.endswith(("joint", "link_"))):
                 built.add(node)
+        else:
+            pending.extend((child, None) for child in ast.iter_child_nodes(node))
     return built
 
 
@@ -208,7 +214,7 @@ def sites(
         return ()
     nodes = tuple(nodes)
     ignored = _width_exceptions(path, nodes)
-    built = set() if path == "simscale/robot/manipulator.py" else _built_names(nodes)
+    built = set() if path == "simscale/robot/manipulator.py" else _built_names(set(nodes))
     tuple_indices = {
         node.slice: node for node in nodes if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Tuple)
     }

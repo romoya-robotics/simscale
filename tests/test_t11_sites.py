@@ -114,6 +114,15 @@ class SiteTest(unittest.TestCase):
         nodes = (node for node in ast.walk(ast.parse(source)) if isinstance(node, (ast.BinOp, ast.Constant)))
         self.assertEqual(sites(SCRIPT, source, nodes, tracked=()), (Site(SCRIPT, 1, 2, '"joint"', Reason.BUILT),))
 
+    def test_skipped_construction_with_reversed_selected_nodes(self):
+        source = "f\"{False and ('joint' + key, 'joint1', 6)}{'link_' + key}\"\nlookup('joint' + key, f'link_{i}')"
+        nodes = [n for n in ast.walk(ast.parse(source)) if isinstance(n, (ast.Call, ast.Constant))
+                 or (isinstance(n, (ast.JoinedStr, ast.BinOp)) and n.lineno == 1)]
+        self.assertEqual(sites(SCRIPT, source, reversed(nodes), tracked=()), (
+            Site(SCRIPT, 1, 29, "'joint1'", Reason.NAME), Site(SCRIPT, 1, 39, "6", Reason.WIDTH),
+            Site(SCRIPT, 1, 43, "'link_'", Reason.BUILT),
+        ))
+
     def test_deep_slice_bound(self):
         path = "scripts/test.py"
         source = "x[" + "i*" * 400 + "i:7]"
@@ -140,6 +149,9 @@ class SiteTest(unittest.TestCase):
             ('(("joint" if ok else "fixed") or "link_") + key', 2, '"joint"'),
             ('(ok and True and (s := "link_") or other) + key', 23, '"link_"'),
             ('([*xs] or {**d} or f"{x}" or "joint") + key', 29, '"joint"'),
+            ("f\"{ok and ('joint' + str(i))}\"", 11, "'joint'"), ("f\"{'joint' + k and x}\"", 3, "'joint'"),
+            ("f\"{x if 'joint' + k else y}\"", 8, "'joint'"), ("f\"{lookup('joint' + k)}\"", 10, "'joint'"),
+            ("f\"{x:{'joint' + k}}\"", 6, "'joint'"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(scan(path, source), (Site(path, 1, column, fragment, Reason.BUILT),))
@@ -173,6 +185,8 @@ class SiteTest(unittest.TestCase):
             '([] and "joint") + key', '((x,) or "joint") + key', '({x} or "joint") + key',
             '({x:y} or "joint") + key', '(("fixed" if True else "") or "joint") + key',
             '(("joint" if False else "") or key) + str(i)', '((-1) or "joint") + key',
+            "f\"{False and ('joint' + str(i))}\"", "f\"{('joint' + str(i)) if False else 'safe'}\"",
+            'True or lookup("joint" + key)', 'f"link_{i}" if False else x', 'x + (False and ("joint" + key))',
         ):
             self.assertEqual(scan("scripts/test.py", source), (), source)
 
