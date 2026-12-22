@@ -39,6 +39,7 @@ from importlib.util import find_spec
 for name in ("simscale", "simscale_teleop", "simscale_control", "joylo", "scripts.download_data"):
     module = import_module(name)
     print(Path(module.__file__).resolve().relative_to(root), flush=True)
+import installed_dependency
 import outside_dependency
 if hasattr(sys, "live_hook") or Path(sys.dependency_file).name != "outside.pth":
     raise RuntimeError("Incorrect project or dependency hook")
@@ -122,7 +123,7 @@ class GoldenWorkerTest(unittest.TestCase):
         path.resolve().relative_to(self.folder)
         path.write_text(text)
 
-    def run_worker(self, source):
+    def run_worker(self, source, pin=PRODUCTION):
         script = self.checks / "probe.py"
         self.write(script, WORKER + source)
         self.write(self.checks / "launch.py", """
@@ -130,27 +131,52 @@ import argparse
 import sys
 import check_common
 
+check_common.GOLDEN_CODE_COMMIT = sys.argv[2]
 args = argparse.Namespace(write_golden=True, output_dir=None)
 raise SystemExit(check_common.run_golden(["probe.npz"], ["probe.py", sys.argv[1]], args))
 """)
         result = self.checks / "data/golden/probe.npz"
         result.resolve().relative_to(self.folder)
-        subprocess.run([self.python, self.checks / "launch.py", self.folder], cwd=self.repo, env=self.env, check=True)
+        subprocess.run([self.python, self.checks / "launch.py", self.folder, pin], cwd=self.repo, env=self.env, check=True)
         with np.load(result) as data:
             self.assertEqual(data["value"], 17)
 
+    def commit(self, message):
+        for command in (["add", "scripts/checks", "packages"],
+                        ["-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "-qm", message]):
+            self.repo.resolve().relative_to(self.folder)
+            subprocess.run(["git", *command], cwd=self.repo, env=self.env, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, env=self.env, text=True).strip()
+
     def test_current_checks(self):
-        self.write(self.checks / "support.py", "value = 11")
-        self.write(self.checks / "data/demos/current", "6")
+        self.checks.resolve().relative_to(self.folder)
+        (self.checks / "golden").mkdir()
+        demo = "data/demos/PutPotOnCooktop/human_source"
+        for name in ("golden/support.py", "removed.py", f"{demo}/current", f"{demo}/removed"):
+            self.write(self.checks / name, "raise RuntimeError('Loaded a pinned check')")
+        self.write(self.repo / "packages/revision", "10")
+        pin = self.commit("Pin older checks")
+        for name in ("removed.py", f"{demo}/removed"):
+            path = self.checks / name
+            path.resolve().relative_to(self.folder)
+            path.unlink()
+        self.write(self.repo / "packages/revision", "20")
+        self.commit("Remove old checks")
+        self.write(self.checks / "golden/support.py", "value = 1")
+        self.write(self.checks / demo / "current", "6")
         self.run_worker("""
-import support
 from check_yam_demos import Demo
+from golden import support
 
 Path(support.__file__).resolve().relative_to(root)
-demos = Demo.PutPotOnCooktop.source.resolve().parents[1]
-demos.relative_to(root)
-np.savez(output / 'probe.npz', value=support.value + int((demos / 'current').read_text()))
-""")
+demo = Demo.PutPotOnCooktop.source.resolve()
+demo.relative_to(root)
+checks = root / "scripts/checks"
+if extra := [*checks.rglob("removed*"), *checks.glob("data/golden/*")]:
+    raise RuntimeError(f"Found pinned check files or golden files: {extra}")
+values = (root / "packages/revision", demo / "current")
+np.savez(output / "probe.npz", value=support.value + sum(int(path.read_text()) for path in values))
+""", pin)
 
     def test_pinned_imports(self):
         self.env["TMPDIR"] = self.enterContext(tempfile.TemporaryDirectory(dir=self.folder, prefix="worker:"))
@@ -168,10 +194,13 @@ np.savez(output / 'probe.npz', value=support.value + int((demos / 'current').rea
         sources = [str(repo / name) for repo in (self.repo, ROOT)
                    for name in ("", "scripts", "packages/simscale_teleop/simscale_teleop")]
         self.write(self.folder / "outside_dependency.py", f"sources = {sources!r}")
-        self.write(dependencies / "outside.pth", "\n".join([str(self.folder), *sources, "import sys; sys.dependency_file = fullname"]))
+        self.write(dependencies / "outside.pth", "\n".join([
+            str(self.folder), *sources, f"import sys; sys.dependency_file = fullname; sys.path.append({sources[1]!r})"]))
         metadata = dependencies / "simscale_control-1.dist-info"
-        metadata.resolve().relative_to(self.folder)
-        metadata.mkdir()
+        for path in (metadata, dependencies / "joylo"):
+            path.resolve().relative_to(self.folder)
+            path.mkdir()
+        self.write(dependencies / "installed_dependency.py", "")
         self.write(metadata / "METADATA", "Name: simscale-control\nVersion: 1\n")
         self.write(metadata / "RECORD", "control_hook.pth,,\n")
         self.write(dependencies / "control_hook.pth", "import sys; sys.live_hook = True\n")

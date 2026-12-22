@@ -332,7 +332,7 @@ def golden_dependencies() -> Iterator[str]:
         return any(folder.name in ("simscale", "scripts", "packages") and (folder.parent / "simscale/__init__.py").is_file()
                    for folder in (path, *path.parents))
 
-    live = {entry for entry in sys.path if is_source(Path(entry).resolve())}
+    live = {entry for entry in set(sys.path) - set(site.getsitepackages()) if is_source(Path(entry).resolve())}
     for directory in site.getsitepackages():
         yield directory
         owned = {
@@ -343,7 +343,8 @@ def golden_dependencies() -> Iterator[str]:
         }
         for file in sorted(Path(directory).glob("*.pth")):
             if file.name not in owned and not file.name.startswith("."):
-                yield f"import site, sys; site.addpackage({directory!r}, {file.name!r}, set(sys.path) | {live!r})"
+                yield f"import site; site.addpackage({directory!r}, {file.name!r}, None)"
+    yield f"import sys; sys.path[:] = [entry for entry in sys.path if entry not in {live!r}]"
 
 
 def golden_python(root: Path) -> Path:
@@ -371,18 +372,13 @@ def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace) 
         root = Path(temporary)
         archive = root / "source.tar"
         subprocess.run([*GOLDEN_GIT, "archive", f"--output={archive}", GOLDEN_CODE_COMMIT,
-                        "--", "simscale", "scripts", "objects", "packages"], cwd=REPO_ROOT, check=True)
+                        "--", "simscale", "scripts", "objects", "packages", ":(exclude)scripts/checks"],
+                       cwd=REPO_ROOT, check=True)
         with tarfile.open(archive) as source:
             source.extractall(root, filter="data")
         script = Path("scripts/checks", Path(argv[0]).name)
-        checks = REPO_ROOT / script.parent
-        target = root / script.parent
-        target.mkdir(exist_ok=True)
-        for path in checks.glob("*.py"):
-            shutil.copyfile(path, target / path.name)
-        demos = checks / "data/demos"
-        if demos.exists():
-            shutil.copytree(demos, target / "data/demos")
+        shutil.copytree(REPO_ROOT / script.parent, root / script.parent,
+                        ignore=lambda folder, names: names if Path(folder) == GOLDEN_DIR else ["__pycache__"])
         python = golden_python(root)
         output = root / "output"
         env = dict(os.environ, PYTHONPATH="", __PYVENV_LAUNCHER__=str(python),

@@ -31,8 +31,6 @@ def annotated_source(demo: Demo) -> Path:
 
 
 def check_metadata(file: h5py.File, source: Path) -> None:
-    from simscale.datasets.metadata import read_asset_paths
-
     check_common.assert_recording_metadata(
         Path(file.filename), read_asset_paths(source), task="", read_asset_paths=lambda dataset, _: read_asset_paths(dataset)
     )
@@ -176,6 +174,8 @@ if __name__ == "__main__":
         raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args))
     args.output_dir = check_common.create_output_dir(parser, args.output_dir)
     if args.demo is None:
+        from simscale.datasets.metadata import read_asset_paths
+
         raise SystemExit(run_mimic(args, flags))
 
     demo = Demo[args.demo]
