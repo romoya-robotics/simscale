@@ -122,7 +122,10 @@ if __name__ == "__main__":
     add_simulation_args(launcher)
     flags = ["--headless"] if args.headless else []
     exit_code = 1
-    app = launch_app(launcher.parse_args([*flags, "--device", "cpu", "--enable_cameras", "--camera_renderer", "isaac_rtx"]))
+    app = launch_app(launcher.parse_args([
+        *flags, "--device", "cpu", "--enable_cameras", "--camera_renderer", "isaac_rtx",
+        *check_common.golden_camera_args(),
+    ]))
     try:
         import omni.usd
         from carb.eventdispatcher import get_eventdispatcher
