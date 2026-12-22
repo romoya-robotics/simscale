@@ -149,19 +149,25 @@ raise SystemExit(check_common.run_golden(["probe.npz"], ["probe.py", sys.argv[1]
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, env=self.env, text=True).strip()
 
     def test_current_checks(self):
-        self.checks.resolve().relative_to(self.folder)
-        (self.checks / "golden").mkdir()
+        pipe = self.checks / "scratch/pipe"
+        for path in (pipe.parent, self.checks / "golden"):
+            path.resolve().relative_to(self.folder)
+            path.mkdir()
+        pipe.resolve().relative_to(self.folder)
+        os.mkfifo(pipe)
+        self.env["TMPDIR"] = str(pipe.parent)
         demo = "data/demos/PutPotOnCooktop/human_source"
         for name in ("golden/support.py", "removed.py", f"{demo}/current", f"{demo}/removed"):
             self.write(self.checks / name, "raise RuntimeError('Loaded a pinned check')")
         self.write(self.repo / "packages/revision", "10")
         pin = self.commit("Pin older checks")
+        self.write(self.repo / "packages/revision", "20")
+        self.commit("Change production code")
         for name in ("removed.py", f"{demo}/removed"):
             path = self.checks / name
             path.resolve().relative_to(self.folder)
             path.unlink()
-        self.write(self.repo / "packages/revision", "20")
-        self.commit("Remove old checks")
+        self.write(self.checks / "removed.bak", "ignored")
         self.write(self.checks / "golden/support.py", "value = 1")
         self.write(self.checks / demo / "current", "6")
         self.run_worker("""
@@ -172,14 +178,14 @@ Path(support.__file__).resolve().relative_to(root)
 demo = Demo.PutPotOnCooktop.source.resolve()
 demo.relative_to(root)
 checks = root / "scripts/checks"
-if extra := [*checks.rglob("removed*"), *checks.glob("data/golden/*")]:
-    raise RuntimeError(f"Found pinned check files or golden files: {extra}")
+if extra := [*checks.rglob("removed*"), *checks.glob("data/golden/*"), *checks.glob("scratch/*")]:
+    raise RuntimeError(f"Found unexpected files: {extra}")
 values = (root / "packages/revision", demo / "current")
 np.savez(output / "probe.npz", value=support.value + sum(int(path.read_text()) for path in values))
 """, pin)
 
     def test_pinned_imports(self):
-        self.env["TMPDIR"] = self.enterContext(tempfile.TemporaryDirectory(dir=self.folder, prefix="worker:"))
+        self.env["TMPDIR"] = self.enterContext(tempfile.TemporaryDirectory(dir=self.folder, prefix="worker:#\n"))
         runtime = self.repo / ".venv"
         runtime.resolve().relative_to(self.folder)
         venv.EnvBuilder(symlinks=True).create(runtime)

@@ -353,10 +353,9 @@ def golden_python(root: Path) -> Path:
     python.symlink_to(sys.executable)
     home = Path(sys.executable).resolve().parent
     (root / "pyvenv.cfg").write_text(f"home = {home}\ninclude-system-site-packages = false\n")
-    packages = root / "packages"
-    paths = (sysconfig.get_path("stdlib"), sysconfig.get_config_var("DESTSHARED"), root,
-             packages / "simscale_teleop", packages / "joylo", packages / "robot_control", root / "scripts/checks")
-    python.with_suffix("._pth").write_text("\n".join(map(str, paths)) + "\nimport site\n")
+    paths = (sysconfig.get_path("stdlib"), sysconfig.get_config_var("DESTSHARED"), "..",
+             "../packages/simscale_teleop", "../packages/joylo", "../packages/robot_control", "../scripts/checks")
+    python.with_suffix("._pth").write_text("\n".join(paths) + "\nimport site\n")
     for name in ("python3", "python3.12"):
         python.with_name(name).symlink_to("python")
         python.with_name(name + "._pth").symlink_to("python._pth")
@@ -370,15 +369,19 @@ def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace) 
     with golden_files(write=True), tempfile.TemporaryDirectory() as temporary:
         assert_golden_code()
         root = Path(temporary)
+        checks = subprocess.check_output([*GOLDEN_GIT, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                                          "--", "scripts/checks", ":(exclude)scripts/checks/data/golden"], cwd=REPO_ROOT)
         archive = root / "source.tar"
         subprocess.run([*GOLDEN_GIT, "archive", f"--output={archive}", GOLDEN_CODE_COMMIT,
                         "--", "simscale", "scripts", "objects", "packages", ":(exclude)scripts/checks"],
                        cwd=REPO_ROOT, check=True)
         with tarfile.open(archive) as source:
             source.extractall(root, filter="data")
+        for name in os.fsdecode(checks).split("\0"):
+            if (REPO_ROOT / name).is_file():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / name, root / name)
         script = Path("scripts/checks", Path(argv[0]).name)
-        shutil.copytree(REPO_ROOT / script.parent, root / script.parent,
-                        ignore=lambda folder, names: names if Path(folder) == GOLDEN_DIR else ["__pycache__"])
         python = golden_python(root)
         output = root / "output"
         env = dict(os.environ, PYTHONPATH="", __PYVENV_LAUNCHER__=str(python),
