@@ -1,8 +1,10 @@
 import os
 import runpy
 import sys
+import tempfile
 import unittest
 from argparse import Namespace
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,18 +23,20 @@ class CameraLaunchTest(unittest.TestCase):
         checks = repo / "scripts/checks"
         self.enterContext(patch.object(sys, "dont_write_bytecode", True))
         self.enterContext(patch.object(sys, "path", [str(checks), *sys.path]))
-        for name in ("overlays", "policy"):
-            script = str(checks / f"check_yam_{name}.py")
-            for root, expected in (("", ""), (str(repo), f"{PRESENT}=false")):
+        cases = (("", ""), (str(repo), f"{PRESENT}=false"))
+        for name, (root, expected) in product(("overlays", "policy"), cases):
+            script = checks / f"check_yam_{name}.py"
+            with self.subTest(name=name, root=root), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / "output"
+                self.assertTrue(output.resolve().is_relative_to(Path(temporary).resolve()))
                 with (
-                    self.subTest(name=name, root=root),
                     patch.dict(os.environ, _SIMSCALE_GOLDEN_ROOT=root),
-                    patch.object(sys, "argv", [script, "--headless"]),
+                    patch.object(sys, "argv", [str(script), "--headless", "--output-dir", str(output)]),
                     patch.object(launcher, "launch_app", side_effect=LaunchReached) as launch,
+                    self.assertRaises(LaunchReached),
                 ):
-                    with self.assertRaises(LaunchReached):
-                        runpy.run_path(script, run_name="__main__")
-                    self.assertEqual(launch.call_args.args[0].kit_args, expected)
+                    runpy.run_path(str(script), run_name="__main__")
+                self.assertEqual(launch.call_args.args[0].kit_args, expected)
 
     def test_present_thread_options(self):
         for renderer, cameras, options, argv, expected in (
