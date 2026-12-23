@@ -201,8 +201,8 @@ def require_finite(values: np.ndarray, location: str) -> None:
 def check_zip_member(file: BinaryIO, member: ZipInfo) -> None:
     file.seek(member.header_offset)
     flags, method, crc, packed, size, name_len, extra_len = struct.unpack("<6xHH4xIIIHH", file.read(30))
-    if (flags, method) != (member.flag_bits, member.compress_type):
-        raise ValueError(f"inconsistent flags or compression for {member.filename}")
+    if member.volume != 0 or (flags, method) != (member.flag_bits, member.compress_type):
+        raise ValueError(f"inconsistent disk, flags or compression for {member.filename}")
     zip64 = size == packed == 0xFFFFFFFF
     if zip64:
         file.seek(name_len, os.SEEK_CUR)

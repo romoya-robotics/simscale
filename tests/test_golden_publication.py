@@ -234,7 +234,7 @@ class GoldenPublicationTest(unittest.TestCase):
             original = path.read_bytes()
             directory = original.index(b"PK\x01\x02")
             for offsets in ((14,), (-18,), (-16,), (-14,), (-12,), (directory + 20,), (directory + 24,),
-                            (44, directory + 24), (52, directory + 20, -6)):
+                            (directory + 34,), (44, directory + 24), (52, directory + 20, -6)):
                 with self.subTest(writer=save.__name__, offsets=offsets):
                     damaged = bytearray(original)
                     for offset in offsets:
@@ -257,7 +257,7 @@ class GoldenPublicationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(snapshot(self.golden), snapshot(self.outputs))
         directory = contents.index(b"PK\x01\x02")
-        for offset in (14, 44, 52, counts, counts + 8, directory + 20):
+        for offset in (14, 44, 52, counts - 8, counts - 4, counts, counts + 8, directory + 20, directory + 34):
             with self.subTest(offset=offset):
                 damaged = contents.copy()
                 damaged[offset] = (damaged[offset] - 1) % 256
