@@ -206,9 +206,9 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                 members = data.zip.infolist()
                 start = min((member.header_offset for member in members), default=data.zip.start_dir)
                 # A ZIP file ends with a 22-byte record and its comment. The record ends with the comment length.
-                size = len(data.zip.comment)
-                end = path.read_bytes()[-22 - size:]
-                if start != 0 or (end[:4], end[20:22]) != (b"PK\5\6", size.to_bytes(2, "little")):
+                data.zip.fp.seek(-22 - len(data.zip.comment), os.SEEK_END)
+                end = data.zip.fp.read(22)
+                if start != 0 or (end[:4], end[20:]) != (b"PK\5\6", len(data.zip.comment).to_bytes(2, "little")):
                     raise ValueError("found data outside the archive")
                 for member in members:
                     key = member.filename.removesuffix(".npy")
