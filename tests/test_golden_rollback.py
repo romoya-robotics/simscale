@@ -1,4 +1,5 @@
 import argparse
+import errno
 import fcntl
 import os
 import shutil
@@ -40,11 +41,19 @@ class Scenario(Enum):
     DENY_DESTINATION = auto()
     FAIL_REPLACEMENT = auto()
     FAIL_ROLLBACK = auto()
+    FAIL_REMOVAL = auto()
     FAIL_CLEANUP = auto()
+
+
+FAILED_REPLACEMENTS = (Scenario.FAIL_REPLACEMENT, Scenario.FAIL_ROLLBACK, Scenario.FAIL_REMOVAL)
 
 
 def files(directory):
     return {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+
+
+def modes(directory):
+    return {path.name: path.stat().st_mode for path in directory.iterdir() if path.is_file()}
 
 
 def locked(directory, mode):
@@ -77,6 +86,7 @@ def probe():
     originals = files(golden)
     replace = os.replace
     remove = shutil.rmtree
+    unlink = Path.unlink
     published = set()
 
     def checked_path(path):
@@ -98,7 +108,7 @@ def probe():
             if scenario is Scenario.FAIL_ROLLBACK:
                 raise PermissionError("injected rollback failure")
             return replace(src, dst)
-        if target.name == NAMES[-1] and scenario in (Scenario.FAIL_REPLACEMENT, Scenario.FAIL_ROLLBACK):
+        if target.name == NAMES[-1] and scenario in FAILED_REPLACEMENTS:
             raise PermissionError("injected replacement failure")
         if scenario is Scenario.REVERT and len(published) == 1:
             source.resolve().relative_to(folder)
@@ -112,19 +122,26 @@ def probe():
             source.resolve().relative_to(folder)
             source.write_bytes(original_source + b"\n")
 
+    def remove_file(path, *args, **kwargs):
+        if checked_path(path) == golden / NAMES[1] and scenario is Scenario.FAIL_REMOVAL:
+            raise PermissionError(errno.EACCES, "injected removal failure", str(path))
+        unlink(path, *args, **kwargs)
+
     def remove_tree(path, *args, **kwargs):
         if kwargs.get("dir_fd") is not None:
             raise ValueError(f"Unsupported directory descriptor for {path}")
         if checked_path(path) != pending:
             return remove(path, *args, **kwargs)
         if scenario is Scenario.FAIL_CLEANUP:
-            raise PermissionError("injected cleanup failure")
+            with patch.object(os, "rmdir", side_effect=PermissionError(errno.EACCES, "injected cleanup failure")):
+                return remove(path, *args, **kwargs)
         remove(path, *args, **kwargs)
         if not pending.exists() and locked(golden, fcntl.LOCK_SH):
             print("removed while locked")
 
     try:
-        with patch.object(os, "replace", replace_file), patch.object(shutil, "rmtree", remove_tree):
+        with (patch.object(os, "replace", replace_file), patch.object(Path, "unlink", remove_file),
+              patch.object(shutil, "rmtree", remove_tree)):
             return check_common.run_golden(NAMES, ["worker.py"], args)
     finally:
         if locked(golden, fcntl.LOCK_EX):
@@ -165,9 +182,11 @@ class GoldenRollbackTest(unittest.TestCase):
             np.savez(safe(outputs / name), value=index)
             if name in ORIGINALS:
                 np.savez(safe(self.golden / name), value=10 + index)
+        safe(self.golden / NAMES[0]).chmod(0o700)
         if scenario is Scenario.DENY_DESTINATION:
             safe(self.golden / NAMES[-1]).chmod(0o444)
         self.before = files(self.golden)
+        self.modes = modes(self.golden)
         self.expected = files(outputs)
         result = subprocess.run([sys.executable, __file__, scenario.name, "--write-golden"],
                                 cwd=safe(repo), env=env, text=True, capture_output=True)
@@ -179,10 +198,10 @@ class GoldenRollbackTest(unittest.TestCase):
         expected = NAMES
         if scenario is Scenario.DENY_DESTINATION:
             expected = ()
-        elif scenario in (Scenario.FAIL_REPLACEMENT, Scenario.FAIL_ROLLBACK):
+        elif scenario in FAILED_REPLACEMENTS:
             expected = NAMES[:-1]
         self.assertEqual(replaced, list(expected), result.stderr)
-        if scenario in (Scenario.FAIL_ROLLBACK, Scenario.FAIL_CLEANUP):
+        if scenario in (Scenario.FAIL_ROLLBACK, Scenario.FAIL_REMOVAL, Scenario.FAIL_CLEANUP):
             self.assertIn("refused False", result.stdout)
             self.assertIn("refused True", result.stdout)
         else:
@@ -194,6 +213,7 @@ class GoldenRollbackTest(unittest.TestCase):
         self.assertIn("simscale/__init__.py", result.stderr)
         self.assertIn("removed while locked", result.stdout)
         self.assertEqual(files(self.golden), self.before)
+        self.assertEqual(modes(self.golden), self.modes)
 
     def test_reverted_edit(self):
         result = self.publish(Scenario.REVERT)
@@ -204,6 +224,7 @@ class GoldenRollbackTest(unittest.TestCase):
         result = self.publish(Scenario.FAIL_REPLACEMENT)
         self.assertIn("injected replacement failure", result.stderr)
         self.assertEqual(files(self.golden), self.before)
+        self.assertEqual(modes(self.golden), self.modes)
 
     def test_remove_new_files(self):
         for scenario in (Scenario.FAIL_REPLACEMENT, Scenario.EDIT):
@@ -218,6 +239,15 @@ class GoldenRollbackTest(unittest.TestCase):
         backups = files(self.pending).values()
         for name in ORIGINALS:
             self.assertIn(self.before[name], backups)
+
+    def test_failed_rollback_removal(self):
+        result = self.publish(Scenario.FAIL_REMOVAL)
+        self.assertIn("injected removal failure", result.stderr)
+        self.assertIn(str(self.pending), result.stderr)
+        saved, backups = files(self.golden), files(self.pending).values()
+        self.assertIn(self.before[NAMES[-1]], backups)
+        for name in ORIGINALS[:-1]:
+            self.assertTrue(saved[name] == self.before[name] or self.before[name] in backups, name)
 
     def test_backups_before_replace(self):
         result = self.publish(Scenario.PUBLISH)
