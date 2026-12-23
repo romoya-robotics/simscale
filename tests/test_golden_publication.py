@@ -187,13 +187,16 @@ class GoldenPublicationTest(unittest.TestCase):
                     finally:
                         self.safe(target).write_bytes(original)
         last = self.outputs / "last.npz"
-        with self.subTest(kind="prefixed NPZ"):
-            self.safe(last).write_bytes(b"recording result\n" + last.read_bytes())
-            self.assertIn("last.npz: expected an NPZ archive", self.assert_refused().splitlines()[-1])
-        with self.subTest(kind="single NPY"):
-            with self.safe(last).open("wb") as stream:
-                np.save(stream, [1.5])
-            self.assertIn("last.npz: expected an NPZ archive", self.assert_refused().splitlines()[-1])
+        single = self.folder / "single.npy"
+        np.save(self.safe(single), [1.5])
+        for kind, contents in (("empty", b""), ("single NPY", single.read_bytes()),
+                               ("prefixed NPZ", b"recording result\n" + last.read_bytes())):
+            with self.subTest(kind=kind):
+                self.safe(last).write_bytes(contents)
+                self.assertIn("last.npz: expected an NPZ archive", self.assert_refused().splitlines()[-1])
+        with self.subTest(kind="object array"):
+            np.savez(self.safe(last), value=[None])
+            self.assert_refused()
         with self.subTest(kind="duplicate array key"):
             self.write_members((("value", 12), ("value.npy", 17)))
             self.assert_refused()
