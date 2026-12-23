@@ -49,7 +49,13 @@ FAILED_REPLACEMENTS = (Scenario.FAIL_REPLACEMENT, Scenario.FAIL_ROLLBACK, Scenar
 
 
 def files(directory):
-    return {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+    contents = {}
+    for path in directory.iterdir():
+        if path.is_symlink():
+            raise AssertionError(f"Unexpected symbolic link: {path}")
+        if path.is_file():
+            contents[path.name] = path.read_bytes()
+    return contents
 
 
 def modes(directory):
