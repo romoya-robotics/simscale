@@ -10,6 +10,7 @@ import venv
 from pathlib import Path
 from unittest.mock import patch
 
+import h5py
 import numpy as np
 
 from test_script_cli import OUTPUT_CHECKS, PRODUCTION, ROOT, offline
@@ -41,11 +42,15 @@ for name in ("simscale", "simscale_teleop", "simscale_control", "joylo", "script
     print(Path(module.__file__).resolve().relative_to(root), flush=True)
 import installed_dependency
 import outside_dependency
-if hasattr(sys, "live_hook") or Path(sys.dependency_file).name != "outside.pth":
+if hasattr(sys, "live_hook") or Path(sys.dependency_file).name != "extra.paths":
     raise RuntimeError("Incorrect project or dependency hook")
+if sys.startup_alias is not None or sys.optional_project is not None:
+    raise RuntimeError("Dependency startup found a live project module")
+if any("simscale_teleop" in getattr(finder, "__module__", "") for finder in sys.meta_path):
+    raise RuntimeError("Live teleop editable finder still installed")
 if leaked := set(outside_dependency.sources).intersection(sys.path):
     raise RuntimeError(f"Live checkout in import path: {leaked}")
-for name in ("download_data", "feedback"):
+for name in ("download_data", "feedback", "launch_joylo", "calibrate_joints_yam"):
     spec = find_spec(name)
     if spec and spec.origin and str(Path(spec.origin).resolve().parent) in outside_dependency.sources:
         raise RuntimeError(f"Resolved live module {spec.origin}")
@@ -191,22 +196,31 @@ np.savez(output / "probe.npz", value=support.value + sum(int(path.read_text()) f
         venv.EnvBuilder(symlinks=True).create(runtime)
         self.python = runtime / "bin/python"
         dependencies = Path(site.getsitepackages([str(runtime)])[0])
-        self.write(dependencies / "locked.pth", "\n".join(site.getsitepackages()))
+        shared = Path(site.getsitepackages([str(self.repo / "packages/robot_control/.venv")])[0])
+        self.write(dependencies / "locked.pth", "\n".join([
+            f"import site; site.addsitedir({str(shared)!r})", *site.getsitepackages()]))
         project = self.repo / "packages/simscale_teleop"
         project.resolve().relative_to(self.folder)
-        runtime.resolve().relative_to(self.folder)
+        shared.resolve().relative_to(self.folder)
         subprocess.run(["uv", "pip", "install", "--offline", "--no-cache", "--no-deps", "--no-build-isolation",
-                        "--python", self.python, "-q", "-e", project], cwd=self.repo, env=self.env, check=True)
+                        "--python", self.python, "--target", shared, "-q", "-e", project], cwd=self.repo, env=self.env, check=True)
         sources = [str(repo / name) for repo in (self.repo, ROOT)
-                   for name in ("", "scripts", "packages/simscale_teleop/simscale_teleop")]
+                   for name in ("", "scripts", "packages/joylo/scripts", "packages/simscale_teleop/simscale_teleop")]
+        mixed = project / "simscale_teleop/extra-1.dist-info"
+        mixed.resolve().relative_to(self.folder)
+        mixed.mkdir()
         self.write(self.folder / "outside_dependency.py", f"sources = {sources!r}")
-        self.write(dependencies / "outside.pth", "\n".join([
-            str(self.folder), *sources, f"import sys; sys.dependency_file = fullname; sys.path.append({sources[1]!r})"]))
+        self.write(shared / "outside.pth", "import site; site.addpackage(sitedir=sitedir, name='extra.paths', known_paths=None)")
+        self.write(shared / "extra.paths", "\n".join([
+            str(self.folder), *sources, f"import sys; sys.dependency_file = fullname; sys.path.append({sources[1]!r})",
+            "import importlib.util; sys.startup_alias = importlib.util.find_spec('feedback')",
+            "import importlib.util; sys.optional_project = importlib.util.find_spec('simscale_teleop.live_only')",
+            "import sys; sys.path.append('packages/joylo/scripts')"]))
         metadata = dependencies / "simscale_control-1.dist-info"
         for path in (metadata, dependencies / "joylo"):
             path.resolve().relative_to(self.folder)
             path.mkdir()
-        self.write(dependencies / "installed_dependency.py", "")
+        self.write(shared / "installed_dependency.py", "")
         self.write(metadata / "METADATA", "Name: simscale-control\nVersion: 1\n")
         self.write(metadata / "RECORD", "control_hook.pth,,\n")
         self.write(dependencies / "control_hook.pth", "import sys; sys.live_hook = True\n")
@@ -216,17 +230,48 @@ np.savez(output / "probe.npz", value=support.value + sum(int(path.read_text()) f
         self.env["PATH"] = str(self.python.parent) + os.pathsep + self.env["PATH"]
         self.env["PYTHONPATH"] = os.pathsep.join(map(str, (self.repo, self.repo / "packages/robot_control")))
         child = "from pathlib import Path\nimport sys\nroot = Path(sys.argv[1])\n" + IMPORTS
-        self.run_worker(IMPORTS + f"""
+        probe = IMPORTS + f"""
 live = Path(sys.argv[1]) / "current"
+os.chdir(live)
+from importlib import invalidate_caches
+invalidate_caches()
+spec = find_spec("launch_joylo")
+if spec and Path(spec.origin).resolve().is_relative_to(live):
+    raise RuntimeError(f"Resolved live JoyLo script after chdir: {{spec.origin}}")
 env = dict(os.environ, PYTHONPATH=str(live))
 for python in (sys.executable, "python", "python3", "python3.12"):
     for flags in ([], ["-I"], ["-E"]):
         subprocess.run([python, *flags, "-c", {child!r}, root], check=True, cwd=live, env=env)
 np.savez(output / "probe.npz", value=17)
-""")
+"""
+        record, = shared.glob("simscale_teleop-*.dist-info/RECORD")
+        for recorded in (True, False):
+            with self.subTest(editable_record=recorded):
+                if not recorded:
+                    record.resolve().relative_to(self.folder)
+                    record.unlink()
+                    marker = project / "pyproject.toml"
+                    marker.resolve().relative_to(self.folder)
+                    marker.unlink()
+                self.run_worker(probe)
 
     def test_parent_imports(self):
         subprocess.run([self.python, __file__, "--probe", self.folder], cwd=self.repo, env=self.env, check=True)
+
+    def test_imported_mimic_metadata(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts/checks"), *sys.path]):
+            from check_yam_mimic import check_metadata
+
+        recording = self.folder / "recording.hdf5"
+        recording.resolve().relative_to(self.folder)
+        with h5py.File(recording, "w") as file:
+            file.attrs["format_version"] = 1
+            data = file.create_group("data")
+            data.attrs["env_args"] = '{"env_name":"","type":2}'
+            data.attrs["ASSETS_INSTANCE_PATHS"] = "{}"
+            data.attrs["total"] = 0
+        with h5py.File(recording) as file:
+            check_metadata(file, recording)
 
 
 if __name__ == "__main__":

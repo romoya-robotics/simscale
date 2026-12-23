@@ -1,7 +1,6 @@
 import argparse
 import enum
 import fcntl
-import importlib.metadata
 import json
 import os
 import shutil
@@ -11,7 +10,7 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
 from functools import partial
@@ -323,28 +322,69 @@ def golden_camera_args() -> tuple[str, ...]:
     return ()
 
 
-def golden_dependencies() -> Iterator[str]:
-    projects = ("simscale", "simscale_teleop", "joylo", "simscale_control")
+def golden_site_source() -> str:
+    return f"""import site
+import sys
+from functools import cache
+from importlib.metadata import distributions
+from pathlib import Path
 
-    def is_source(path: Path) -> bool:
-        if any((path / name).is_dir() for name in projects):
+projects = ("simscale", "simscale_teleop", "joylo", "simscale_control")
+archive = Path(sys.prefix).resolve()
+
+def live_source(entry):
+    path = Path(entry).resolve()
+    if path.is_relative_to(archive):
+        return False
+    for root in (path, *path.parents):
+        if root.name in ("site-packages", "dist-packages"):
+            return False
+        for name in projects:
+            package = root / name
+            if (package / "__init__.py").is_file() and (
+                path == root or path.is_relative_to(package) or path.is_relative_to(root / "scripts")
+            ):
+                return True
+        if (root / "simscale/__init__.py").is_file() and path == root / "packages":
             return True
-        return any(folder.name in ("simscale", "scripts", "packages") and (folder.parent / "simscale/__init__.py").is_file()
-                   for folder in (path, *path.parents))
+    return False
 
-    live = {entry for entry in set(sys.path) - set(site.getsitepackages()) if is_source(Path(entry).resolve())}
-    for directory in site.getsitepackages():
-        yield directory
-        owned = {
-            item.name
-            for name in projects
-            for dist in importlib.metadata.distributions(name=name, path=[directory])
-            for item in dist.files if item.suffix == ".pth"
-        }
-        for file in sorted(Path(directory).glob("*.pth")):
-            if file.name not in owned and not file.name.startswith("."):
-                yield f"import site; site.addpackage({directory!r}, {file.name!r}, None)"
-    yield f"import sys; sys.path[:] = [entry for entry in sys.path if entry not in {live!r}]"
+def exclude_live_source(entry):
+    if live_source(entry):
+        return None
+    raise ImportError
+
+@cache
+def project_hooks(directory):
+    owned = set()
+    for project in projects:
+        for dist in distributions(name=project, path=[directory]):
+            files = dist.files
+            if files is None:
+                owned.add(f"__editable__.{{project}}-{{dist.version}}.pth")
+            else:
+                owned.update(str(item) for item in files if item.suffix == ".pth")
+    return owned
+
+addpackage = site.addpackage
+
+def add_dependency(sitedir, name, known_paths):
+    if name in project_hooks(sitedir):
+        return known_paths
+    return addpackage(sitedir, name, known_paths)
+
+sys.path_hooks.insert(0, exclude_live_source)
+for entry in tuple(sys.path_importer_cache):
+    if live_source(entry):
+        sys.path_importer_cache[entry] = None
+site.addpackage = add_dependency
+try:
+    for directory in {site.getsitepackages()!r}:
+        site.addsitedir(directory)
+finally:
+    site.addpackage = addpackage
+    sys.path[:] = [entry for entry in sys.path if not live_source(entry)]
+"""
 
 
 def golden_python(root: Path) -> Path:
@@ -361,7 +401,8 @@ def golden_python(root: Path) -> Path:
         python.with_name(name + "._pth").symlink_to("python._pth")
     runtime = Path(site.getsitepackages([str(root)])[0])
     runtime.mkdir(parents=True)
-    (runtime / "dependencies.pth").write_text("\n".join(golden_dependencies()))
+    (runtime / "_simscale_golden_site.py").write_text(golden_site_source())
+    (runtime / "dependencies.pth").write_text("import _simscale_golden_site\n")
     return python
 
 

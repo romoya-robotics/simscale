@@ -253,3 +253,5 @@ if __name__ == "__main__":
                 traceback.print_exc()
             module.simulation_app.close(exit_code)
     raise SystemExit(exit_code)
+else:
+    from simscale.datasets.metadata import read_asset_paths
