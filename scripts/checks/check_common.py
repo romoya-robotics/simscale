@@ -10,7 +10,6 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
-import zipfile
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
@@ -182,15 +181,32 @@ def assert_layer_units(stage, usd, usd_geom) -> None:
     print(f"[CHECK] {len(layers)} layers have the expected units")
 
 
+def require_finite(values: np.ndarray, location: str) -> None:
+    if values.dtype.names:
+        for name in values.dtype.names:
+            require_finite(values[name], f"{location}.{name}")
+    elif isinstance(h5py.check_vlen_dtype(values.dtype), np.dtype):
+        for row in values.flat:
+            require_finite(row, location)
+    elif values.dtype.kind in "fc" and not (finite := np.isfinite(values)).all():
+        raise CheckFailed(f"{location} contains a nonfinite value: {values[~finite][0]}")
+
+
 def read_arrays(path: Path) -> dict[str, np.ndarray]:
     if path.suffix == ".npz":
-        with zipfile.ZipFile(path) as archive:
+        try:
+            data = np.load(path, allow_pickle=False)
+        except (EOFError, ValueError) as error:
+            raise CheckFailed(f"{path}: expected an NPZ archive") from error
+        if not isinstance(data, np.lib.npyio.NpzFile):
+            raise CheckFailed(f"{path}: expected an NPZ archive")
+        with data:
             arrays = {}
-            for member in archive.infolist():
+            for member in data.zip.infolist():
                 key = member.filename.removesuffix(".npy")
                 if key in arrays:
                     raise CheckFailed(f"{path}: duplicate array {key!r}")
-                with archive.open(member) as stream:
+                with data.zip.open(member) as stream:
                     arrays[key] = np.lib.format.read_array(stream, allow_pickle=False)
                     if stream.read(1):
                         raise CheckFailed(f"{path}:{member.filename} contains data after the array")
@@ -198,9 +214,7 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
         with h5py.File(path, "r") as file:
             arrays = {item.name.removeprefix("/"): item[()] for item in datasets(file)}
     for key, value in arrays.items():
-        values = np.asarray(value)
-        if values.dtype.kind in "fc" and not (finite := np.isfinite(values)).all():
-            raise CheckFailed(f"{path}:{key} contains a nonfinite value: {values[~finite][0]}")
+        require_finite(np.asarray(value), f"{path}:{key}")
     return arrays
 
 

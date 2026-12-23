@@ -187,6 +187,13 @@ class GoldenPublicationTest(unittest.TestCase):
                     finally:
                         self.safe(target).write_bytes(original)
         last = self.outputs / "last.npz"
+        with self.subTest(kind="prefixed NPZ"):
+            self.safe(last).write_bytes(b"recording result\n" + last.read_bytes())
+            self.assertIn("last.npz: expected an NPZ archive", self.assert_refused().splitlines()[-1])
+        with self.subTest(kind="single NPY"):
+            with self.safe(last).open("wb") as stream:
+                np.save(stream, [1.5])
+            self.assertIn("last.npz: expected an NPZ archive", self.assert_refused().splitlines()[-1])
         with self.subTest(kind="duplicate array key"):
             self.write_members((("value", 12), ("value.npy", 17)))
             self.assert_refused()
@@ -204,3 +211,34 @@ class GoldenPublicationTest(unittest.TestCase):
                     np.save(stream, [1.5], allow_pickle=False)
                     np.save(stream, [2.5], allow_pickle=False)
             self.assertIn("values.npy", self.assert_refused())
+
+    def test_invalid_worker_outputs_in_records(self):
+        samples = np.zeros(2, dtype=[("id", "i4"), ("pose", [("xyz", "f8", 3), ("angle", "c16")])])
+        last = self.outputs / "last.npz"
+        recording = self.outputs / "recording.hdf5"
+        np.savez(self.safe(last), samples=samples)
+        with h5py.File(self.safe(recording), "w") as file:
+            file["samples"] = samples
+            rows = file.create_dataset("rows", (2,), dtype=h5py.vlen_dtype(np.dtype("f8")))
+            rows[0] = [1.0]
+            rows[1] = [2.0, 3.0]
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(snapshot(self.golden), snapshot(self.outputs))
+
+        with self.subTest(kind="NPZ record"):
+            samples["pose"]["xyz"][1, 2] = np.nan
+            np.savez(self.safe(last), samples=samples)
+            self.assert_refused()
+        samples["pose"]["xyz"][1, 2] = 0
+        np.savez(self.safe(last), samples=samples)
+        with self.subTest(kind="HDF5 record"):
+            samples["pose"]["angle"][1] = complex(1, np.inf)
+            with h5py.File(self.safe(recording), "r+") as file:
+                file["samples"][:] = samples
+            self.assert_refused()
+        with self.subTest(kind="HDF5 variable-length array"):
+            with h5py.File(self.safe(recording), "r+") as file:
+                del file["samples"]
+                file["rows"][1] = [2.0, np.inf]
+            self.assert_refused()
