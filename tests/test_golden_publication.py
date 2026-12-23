@@ -94,7 +94,7 @@ class GoldenPublicationTest(unittest.TestCase):
         self.outputs = self.folder / "outputs"
         self.safe(self.outputs).mkdir()
         np.savez(self.safe(self.outputs / "first.npz"), value=17)
-        np.savez(self.safe(self.outputs / "last.npz"), value=29)
+        np.savez(self.safe(self.outputs / "last.npz"), value=np.arange(1000))
         with h5py.File(self.safe(self.outputs / "recording.hdf5"), "w") as recording:
             recording["data/values"] = [1.5]
 
@@ -105,7 +105,8 @@ class GoldenPublicationTest(unittest.TestCase):
 
     def write_members(self, members):
         path = self.outputs / "last.npz"
-        with zipfile.ZipFile(self.safe(path), "w") as archive:
+        with zipfile.ZipFile(self.safe(path), "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.comment = b"run 7"
             for name, value in members:
                 with archive.open(name, "w") as stream:
                     np.save(stream, value, allow_pickle=False)
@@ -189,14 +190,23 @@ class GoldenPublicationTest(unittest.TestCase):
         last = self.outputs / "last.npz"
         single = self.folder / "single.npy"
         np.save(self.safe(single), [1.5])
-        for kind, contents in (("empty", b""), ("single NPY", single.read_bytes()),
-                               ("prefixed NPZ", b"recording result\n" + last.read_bytes())):
+        archive = last.read_bytes()
+        packed = self.write_members([("value", 1)]).read_bytes()
+        for kind, contents in (("empty", b""), ("truncated NPZ", archive[:16]),
+                               ("single NPY", single.read_bytes()),
+                               ("prefixed NPZ", b"recording result\n" + archive),
+                               ("two archives", archive * 2),
+                               ("empty archive after an archive", archive + b"PK\5\6" + bytes(18)),
+                               ("array after an archive", archive + single.read_bytes()),
+                               ("damaged header", archive.replace(b"), }", b"),  ")),
+                               ("damaged compression", packed[:35] + b"\xff" + packed[36:]),
+                               ("truncated comment", packed[:-1])):
             with self.subTest(kind=kind):
                 self.safe(last).write_bytes(contents)
                 self.assertIn("last.npz: expected an NPZ archive", self.assert_refused().splitlines()[-1])
         with self.subTest(kind="object array"):
             np.savez(self.safe(last), value=[None])
-            self.assert_refused()
+            self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
         with self.subTest(kind="duplicate array key"):
             self.write_members((("value", 12), ("value.npy", 17)))
             self.assert_refused()
@@ -207,7 +217,7 @@ class GoldenPublicationTest(unittest.TestCase):
             np.savez(self.safe(last), value=1)
             with zipfile.ZipFile(self.safe(last), "a") as archive:
                 archive.writestr("broken.npy", b"invalid array")
-            self.assert_refused()
+            self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
         with self.subTest(kind="two arrays in one member"):
             with zipfile.ZipFile(self.safe(last), "w") as archive:
                 with archive.open("values.npy", "w") as stream:
