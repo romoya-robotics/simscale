@@ -187,7 +187,7 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
             arrays = {key: data[key] for key in data.files}
     else:
         with h5py.File(path, "r") as file:
-            arrays = {item.name.removeprefix("/"): item[()] for item in datasets(file)}
+            arrays = {item.name.removeprefix("/"): item[...] for item in datasets(file)}
     for key, value in arrays.items():
         values = np.asarray(value)
         if values.dtype.kind in "fc" and not (finite := np.isfinite(values)).all():
@@ -221,16 +221,13 @@ def same_dtype(a: np.dtype, b: np.dtype) -> bool:
     if a.subdtype:
         return same_dtype(a.subdtype[0], b.subdtype[0])
     left, right = h5py.check_vlen_dtype(a), h5py.check_vlen_dtype(b)
-    if isinstance(left, np.dtype) or isinstance(right, np.dtype):
-        return isinstance(left, np.dtype) and isinstance(right, np.dtype) and same_dtype(left, right)
-    return True
+    return not isinstance(left, np.dtype) or same_dtype(left, right)
 
 
 def array_differences(location: str, x: np.ndarray, y: np.ndarray) -> Iterator[Difference]:
     if x.shape != y.shape or x.dtype != y.dtype:
         yield Difference(f"{location}: {x.dtype}{x.shape} != {y.dtype}{y.shape}")
-        return
-    if not same_dtype(x.dtype, y.dtype):
+    elif not same_dtype(x.dtype, y.dtype):
         yield Difference(f"{location}: data type metadata differs")
     elif x.dtype.hasobject and x.dtype.names:
         for field in x.dtype.names:
@@ -238,17 +235,12 @@ def array_differences(location: str, x: np.ndarray, y: np.ndarray) -> Iterator[D
     elif isinstance(h5py.check_vlen_dtype(x.dtype), np.dtype):
         for index in np.ndindex(x.shape):
             yield from array_differences(f"{location}{list(index)}", x[index], y[index])
-    else:
+    elif x.dtype.hasobject or x.tobytes() != y.tobytes():
         if x.dtype.hasobject:
             changed = x != y
         else:
-            left, right = x.tobytes(), y.tobytes()
-            if left == right:
-                return
-            byte_shape = (x.size, x.dtype.itemsize)
-            left_bytes = np.frombuffer(left, np.uint8).reshape(byte_shape)
-            right_bytes = np.frombuffer(right, np.uint8).reshape(byte_shape)
-            changed = (left_bytes != right_bytes).any(axis=1)
+            x_bytes, y_bytes = (np.frombuffer(v.tobytes(), np.uint8).reshape(v.size, -1) for v in (x, y))
+            changed = (x_bytes != y_bytes).any(axis=1)
         if changed.any():
             index = np.unravel_index(changed.argmax(), x.shape)
             message = f"{location}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"

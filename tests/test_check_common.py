@@ -62,43 +62,49 @@ class ComparisonTest(unittest.TestCase):
     def test_variable_length_hdf5_values(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         path = root / "out.hdf5"
+        row_dtype = h5py.vlen_dtype(np.dtype("f8"))
 
-        def read(last_row, empty_dtype="f8", label="joint position", idle=0):
+        def read(last_row=(2.0, 0.0), record=(7, (1.0, 2.0)), label="joint position",
+                 empty_dtype=row_dtype, unit_dtype=h5py.string_dtype()):
             path.resolve().relative_to(root)
             with h5py.File(path, "w") as file:
-                dtype = h5py.vlen_dtype(np.dtype("f8"))
-                rows = file.create_dataset("rows", (3,), dtype=dtype)
-                rows[0] = []
+                rows = file.create_dataset("rows", (3,), dtype=row_dtype)
                 rows[1] = [1.0]
                 rows[2] = last_row
-                records = np.array([(7, np.array([1.0, 2.0]))], dtype=[("id", "i4"), ("values", dtype)])
-                file["records"] = records
+                step, values = record
+                file["records"] = np.array([(step, np.array(values))], dtype=[("id", "i4"), ("values", row_dtype)])
                 file.create_dataset("labels", data=[label], dtype=h5py.string_dtype())
-                file.create_dataset("empty", (0,), dtype=h5py.vlen_dtype(np.dtype(empty_dtype)))
-                state = h5py.enum_dtype({"IDLE": idle, "RUN": 1 - idle}, basetype="i4")
-                file.create_dataset("states", (0,), dtype=h5py.vlen_dtype(state))
+                file.create_dataset("empty", (0,), dtype=empty_dtype)
+                file.create_dataset("unit", data="rad", dtype=unit_dtype)
             return check_common.read_arrays(path)
 
-        baseline = read([2.0, 0.0])
+        def enum(idle):
+            return h5py.enum_dtype({"IDLE": idle, "RUN": 1 - idle}, basetype="i4")
+
+        def record_type(state):
+            return {"empty_dtype": [("id", "i4"), ("state", state), ("step", "i4")]}
+
         with self.subTest(case="independent reads"):
-            self.assertEqual(check_common.compare_arrays(path.name, baseline, check_common.read_arrays(path)), [])
-        for row in ([2.0, -0.0], [2.0, 3.0], [2.0]):
-            with self.subTest(row=row):
-                found = check_common.compare_arrays(path.name, baseline, read(row))
+            self.assertEqual(check_common.compare_arrays(path.name, read(), check_common.read_arrays(path)), [])
+        cases = [("rows", {}, {"last_row": (2.0, -0.0)}),
+                 ("rows", {}, {"last_row": (2.0, 3.0)}),
+                 ("rows", {}, {"last_row": (2.0,)}),
+                 ("records", {}, {"record": (8, (1.0, 2.0))}),
+                 ("records", {}, {"record": (7, (1.0, 3.0))}),
+                 ("labels", {}, {"label": "joint velocity"}),
+                 ("unit", {}, {"unit_dtype": h5py.string_dtype("ascii")}),
+                 ("empty", {}, {"empty_dtype": h5py.vlen_dtype(np.dtype("f4"))}),
+                 ("empty", {"empty_dtype": h5py.vlen_dtype(enum(0))}, {"empty_dtype": h5py.vlen_dtype(enum(1))}),
+                 ("empty", record_type(enum(0)), record_type(enum(1))),
+                 ("empty", record_type((enum(0), 2)), record_type((enum(1), 2)))]
+        for key, before, after in cases:
+            with self.subTest(key=key, after=after):
+                found = check_common.compare_arrays(path.name, read(**before), read(**after))
                 self.assertEqual(len(found), 1, found)
-                self.assertIn("rows", found[0].message)
-        with self.subTest(case="empty dataset type"):
-            found = check_common.compare_arrays(path.name, baseline, read([2.0, 0.0], "f4"))
-            self.assertEqual(len(found), 1, found)
-            self.assertIn("empty", found[0].message)
-        with self.subTest(case="string value"):
-            found = check_common.compare_arrays(path.name, baseline, read([2.0, 0.0], label="joint velocity"))
-            self.assertEqual(len(found), 1, found)
-            self.assertIn("labels", found[0].message)
-        with self.subTest(case="enum definitions"):
-            found = check_common.compare_arrays(path.name, baseline, read([2.0, 0.0], idle=1))
-            self.assertEqual(len(found), 1, found)
-            self.assertIn("states", found[0].message)
+                self.assertIn(key, found[0].message)
+        with self.subTest(case="both record fields"):
+            found = check_common.compare_arrays(path.name, read(), read(record=(8, (1.0, 3.0))))
+            self.assertEqual(len(found), 2, found)
 
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:
