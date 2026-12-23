@@ -59,6 +59,47 @@ class ComparisonTest(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn("joint_targets", found[0].message)
 
+    def test_variable_length_hdf5_values(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "out.hdf5"
+
+        def read(last_row, empty_dtype="f8", label="joint position", idle=0):
+            path.resolve().relative_to(root)
+            with h5py.File(path, "w") as file:
+                dtype = h5py.vlen_dtype(np.dtype("f8"))
+                rows = file.create_dataset("rows", (3,), dtype=dtype)
+                rows[0] = []
+                rows[1] = [1.0]
+                rows[2] = last_row
+                records = np.array([(7, np.array([1.0, 2.0]))], dtype=[("id", "i4"), ("values", dtype)])
+                file["records"] = records
+                file.create_dataset("labels", data=[label], dtype=h5py.string_dtype())
+                file.create_dataset("empty", (0,), dtype=h5py.vlen_dtype(np.dtype(empty_dtype)))
+                state = h5py.enum_dtype({"IDLE": idle, "RUN": 1 - idle}, basetype="i4")
+                file.create_dataset("states", (0,), dtype=h5py.vlen_dtype(state))
+            return check_common.read_arrays(path)
+
+        baseline = read([2.0, 0.0])
+        with self.subTest(case="independent reads"):
+            self.assertEqual(check_common.compare_arrays(path.name, baseline, check_common.read_arrays(path)), [])
+        for row in ([2.0, -0.0], [2.0, 3.0], [2.0]):
+            with self.subTest(row=row):
+                found = check_common.compare_arrays(path.name, baseline, read(row))
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("rows", found[0].message)
+        with self.subTest(case="empty dataset type"):
+            found = check_common.compare_arrays(path.name, baseline, read([2.0, 0.0], "f4"))
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("empty", found[0].message)
+        with self.subTest(case="string value"):
+            found = check_common.compare_arrays(path.name, baseline, read([2.0, 0.0], label="joint velocity"))
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("labels", found[0].message)
+        with self.subTest(case="enum definitions"):
+            found = check_common.compare_arrays(path.name, baseline, read([2.0, 0.0], idle=1))
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("states", found[0].message)
+
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:
             for run, value in (("first", 1.0), ("second", 2.0)):

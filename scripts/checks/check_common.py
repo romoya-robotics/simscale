@@ -10,7 +10,7 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
 from functools import partial
@@ -213,18 +213,52 @@ class Difference:
             raise ValueError(f"Expected a positive difference count, found {self.values}")
 
 
+def same_dtype(a: np.dtype, b: np.dtype) -> bool:
+    if a != b or a.metadata != b.metadata:
+        return False
+    if a.names:
+        return all(same_dtype(a[name], b[name]) for name in a.names)
+    if a.subdtype:
+        return same_dtype(a.subdtype[0], b.subdtype[0])
+    left, right = h5py.check_vlen_dtype(a), h5py.check_vlen_dtype(b)
+    if isinstance(left, np.dtype) or isinstance(right, np.dtype):
+        return isinstance(left, np.dtype) and isinstance(right, np.dtype) and same_dtype(left, right)
+    return True
+
+
+def array_differences(location: str, x: np.ndarray, y: np.ndarray) -> Iterator[Difference]:
+    if x.shape != y.shape or x.dtype != y.dtype:
+        yield Difference(f"{location}: {x.dtype}{x.shape} != {y.dtype}{y.shape}")
+        return
+    if not same_dtype(x.dtype, y.dtype):
+        yield Difference(f"{location}: data type metadata differs")
+    elif x.dtype.hasobject and x.dtype.names:
+        for field in x.dtype.names:
+            yield from array_differences(f"{location}.{field}", x[field], y[field])
+    elif isinstance(h5py.check_vlen_dtype(x.dtype), np.dtype):
+        for index in np.ndindex(x.shape):
+            yield from array_differences(f"{location}{list(index)}", x[index], y[index])
+    else:
+        if x.dtype.hasobject:
+            changed = x != y
+        else:
+            left, right = x.tobytes(), y.tobytes()
+            if left == right:
+                return
+            byte_shape = (x.size, x.dtype.itemsize)
+            left_bytes = np.frombuffer(left, np.uint8).reshape(byte_shape)
+            right_bytes = np.frombuffer(right, np.uint8).reshape(byte_shape)
+            changed = (left_bytes != right_bytes).any(axis=1)
+        if changed.any():
+            index = np.unravel_index(changed.argmax(), x.shape)
+            message = f"{location}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"
+            yield Difference(message, np.count_nonzero(changed))
+
+
 def compare_arrays(name: str, a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> list[Difference]:
     found = [Difference(f"{name}: key {key} is in only one file") for key in sorted(a.keys() ^ b.keys())]
     for key in sorted(a.keys() & b.keys()):
-        x, y = np.asarray(a[key]), np.asarray(b[key])
-        if x.shape != y.shape or x.dtype != y.dtype:
-            found.append(Difference(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}"))
-        elif x.tobytes() != y.tobytes():
-            x_bytes, y_bytes = (np.frombuffer(v.tobytes(), np.uint8).reshape(v.size, -1) for v in (x, y))
-            changed = (x_bytes != y_bytes).any(axis=1)
-            index = np.unravel_index(changed.argmax(), x.shape)
-            message = f"{name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"
-            found.append(Difference(message, np.count_nonzero(changed)))
+        found.extend(array_differences(f"{name}:{key}", np.asarray(a[key]), np.asarray(b[key])))
     return found
 
 
