@@ -229,7 +229,7 @@ def array_differences(location: str, x: np.ndarray, y: np.ndarray) -> Iterator[D
         yield Difference(f"{location}: {x.dtype}{x.shape} != {y.dtype}{y.shape}")
     elif not same_dtype(x.dtype, y.dtype):
         yield Difference(f"{location}: data type metadata differs")
-    elif x.dtype.hasobject and x.dtype.names:
+    elif x.dtype.names is not None:
         for field in x.dtype.names:
             yield from array_differences(f"{location}.{field}", x[field], y[field])
     elif isinstance(h5py.check_vlen_dtype(x.dtype), np.dtype):

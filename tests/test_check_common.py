@@ -46,6 +46,12 @@ class ComparisonTest(unittest.TestCase):
         arrays = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": np.int64(4)}
         self.assertEqual(check_common.compare_arrays("file", arrays, {k: v.copy() for k, v in arrays.items()}), [])
 
+    def test_record_padding_is_ignored(self):
+        sample, gap = np.dtype("i1, f8", align=True), np.dtype({"names": [], "formats": [], "itemsize": 16})
+        records = (np.frombuffer(bytes([5, n, *bytes(29), n]), sample) for n in (0, 1))
+        x, y = ({"a": r.view([("samples", sample, 2)]), "id": r[["f0"]], "gap": r.view(gap)} for r in records)
+        self.assertEqual([found.message.split(": ")[0] for found in check_common.compare_arrays("file", x, y)], ["file:a.samples.f1[0, 1]"])
+
     def test_each_array_difference_is_reported(self):
         values = np.arange(6, dtype=np.float32).reshape(2, 3)
         one_ulp, negative_zero = values.copy(), values.copy()
@@ -102,9 +108,8 @@ class ComparisonTest(unittest.TestCase):
                 found = check_common.compare_arrays(path.name, read(**before), read(**after))
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(key, found[0].message)
-        with self.subTest(case="both record fields"):
-            found = check_common.compare_arrays(path.name, read(), read(record=(8, (1.0, 3.0))))
-            self.assertEqual(len(found), 2, found)
+        found = check_common.compare_arrays(path.name, read(), read(record=(8, (1.0, 3.0))))
+        self.assertEqual(len(found), 2, found)
 
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:
