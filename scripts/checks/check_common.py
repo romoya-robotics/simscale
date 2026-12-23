@@ -235,11 +235,11 @@ def array_differences(location: str, x: np.ndarray, y: np.ndarray) -> Iterator[D
     elif isinstance(h5py.check_vlen_dtype(x.dtype), np.dtype):
         for index in np.ndindex(x.shape):
             yield from array_differences(f"{location}{list(index)}", x[index], y[index])
-    elif x.dtype.hasobject or x.tobytes() != y.tobytes():
+    elif x.dtype.hasobject or (left := x.tobytes()) != (right := y.tobytes()):
         if x.dtype.hasobject:
             changed = x != y
         else:
-            x_bytes, y_bytes = (np.frombuffer(v.tobytes(), np.uint8).reshape(v.size, -1) for v in (x, y))
+            x_bytes, y_bytes = (np.frombuffer(data, np.uint8).reshape(x.size, -1) for data in (left, right))
             changed = (x_bytes != y_bytes).any(axis=1)
         if changed.any():
             index = np.unravel_index(changed.argmax(), x.shape)
