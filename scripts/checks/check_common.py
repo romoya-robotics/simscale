@@ -1,10 +1,12 @@
 import argparse
+import copy
 import enum
 import fcntl
 import json
 import os
 import shutil
 import site
+import struct
 import subprocess
 import sys
 import sysconfig
@@ -16,7 +18,8 @@ from dataclasses import InitVar, dataclass, fields
 from functools import partial
 from pathlib import Path
 from tokenize import TokenError
-from zipfile import BadZipFile
+from typing import BinaryIO
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipInfo
 from zlib import error as ZlibError
 
 import h5py
@@ -195,6 +198,34 @@ def require_finite(values: np.ndarray, location: str) -> None:
         raise CheckFailed(f"{location} contains a nonfinite value: {values[~finite][0]}")
 
 
+def check_zip_member(file: BinaryIO, member: ZipInfo) -> None:
+    file.seek(member.header_offset)
+    flags, method, crc, packed, size, name_len, extra_len = struct.unpack("<6xHH4xIIIHH", file.read(30))
+    if (flags, method) != (member.flag_bits, member.compress_type):
+        raise ValueError(f"inconsistent flags or compression for {member.filename}")
+    zip64 = size == packed == 0xFFFFFFFF
+    if zip64:
+        file.seek(name_len, os.SEEK_CUR)
+        extra = memoryview(file.read(extra_len))
+        while len(extra) >= 4:
+            tag, length = struct.unpack_from("<HH", extra)
+            if tag == 1 and length == 16:
+                size, packed = struct.unpack_from("<QQ", extra, 4)
+                break
+            extra = extra[4 + length:]
+        else:
+            raise ValueError(f"missing ZIP64 sizes for {member.filename}")
+    expected = member.CRC, member.compress_size, member.file_size
+    if flags & 8:
+        # Bit 3 puts the checksum and sizes after the data, with an optional descriptor signature.
+        file.seek(member.header_offset + 30 + name_len + extra_len + member.compress_size)
+        descriptor = struct.pack("<IQQ" if zip64 else "<III", *expected)
+        if not file.read(len(descriptor) + 4).startswith((descriptor, b"PK\x07\x08" + descriptor)):
+            raise ValueError(f"inconsistent data descriptor for {member.filename}")
+    if (crc, packed, size) != expected and not (flags & 8 and crc == packed == size == 0):
+        raise ValueError(f"inconsistent checksum or sizes for {member.filename}")
+
+
 def read_arrays(path: Path) -> dict[str, np.ndarray]:
     if path.suffix == ".npz":
         arrays = {}
@@ -206,19 +237,41 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                 members = data.zip.infolist()
                 start = min((member.header_offset for member in members), default=data.zip.start_dir)
                 # A ZIP file ends with a 22-byte record and its comment. The record ends with the comment length.
-                data.zip.fp.seek(-22 - len(data.zip.comment), os.SEEK_END)
+                end_offset = data.zip.fp.seek(-22 - len(data.zip.comment), os.SEEK_END)
+                data.zip.fp.seek(max(0, end_offset - 20))
+                locator = data.zip.fp.read(min(20, end_offset))
                 end = data.zip.fp.read(22)
                 if start != 0 or (end[:4], end[20:]) != (b"PK\5\6", len(data.zip.comment).to_bytes(2, "little")):
                     raise ValueError("found data outside the archive")
+                disk, directory_disk, on_disk, total = struct.unpack_from("<4H", end, 4)
+                sentinels = ()
+                if locator.startswith(b"PK\6\7"):
+                    # ZIP64 stores disk numbers and counts at byte 16 of the record named by the 20-byte locator.
+                    data.zip.fp.seek(int.from_bytes(locator[8:16], "little") + 16)
+                    if data.zip.fp.read(24) != struct.pack("<IIQQ", 0, 0, len(members), len(members)):
+                        raise ValueError(f"expected one ZIP64 disk with {len(members)} members")
+                    sentinels = (0xFFFF,)
+                if {disk, directory_disk} - {0, *sentinels} or {on_disk, total} - {len(members), *sentinels}:
+                    raise ValueError(f"expected one ZIP disk with {len(members)} members")
                 for member in members:
                     key = member.filename.removesuffix(".npy")
                     if key in arrays:
                         raise ValueError(f"duplicate array {key!r}")
-                    with data.zip.open(member) as stream:
+                    check_zip_member(data.zip.fp, member)
+                    # ZipExtFile stops at file_size even if the compressed stream has more data.
+                    probe = copy.copy(member)
+                    probe.file_size += 1
+                    with data.zip.open(probe) as stream:
                         arrays[key] = np.lib.format.read_array(stream, allow_pickle=False)
                         if stream.read(1):
                             raise ValueError(f"{member.filename} contains data after the array")
-        except (EOFError, ValueError, TokenError, BadZipFile, ZlibError) as error:
+                        if member.compress_type == ZIP_DEFLATED:
+                            decoder = stream._decompressor
+                            if stream._compress_left or not decoder.eof or decoder.unused_data:
+                                raise ValueError(f"{member.filename} has an inconsistent compressed size")
+                        if stream.tell() != member.file_size:
+                            raise ValueError(f"{member.filename} has {stream.tell()} bytes, expected {member.file_size}")
+        except (EOFError, ValueError, TokenError, BadZipFile, ZlibError, struct.error) as error:
             raise CheckFailed(f"{path}: expected an NPZ archive: {error}") from error
     else:
         with h5py.File(path, "r") as file:

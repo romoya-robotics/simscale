@@ -1,3 +1,4 @@
+import io
 import os
 import shutil
 import stat
@@ -7,6 +8,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import h5py
 import numpy as np
@@ -224,6 +226,43 @@ class GoldenPublicationTest(unittest.TestCase):
                     np.save(stream, [1.5], allow_pickle=False)
                     np.save(stream, [2.5], allow_pickle=False)
             self.assertIn("values.npy", self.assert_refused())
+
+    def test_invalid_worker_outputs_with_inconsistent_zip_metadata(self):
+        path = self.outputs / "last.npz"
+        for save in (np.savez, np.savez_compressed):
+            save(self.safe(path), answer=42)
+            original = path.read_bytes()
+            directory = original.index(b"PK\x01\x02")
+            for offsets in ((14,), (-18,), (-16,), (-14,), (-12,), (directory + 20,), (directory + 24,),
+                            (44, directory + 24), (52, directory + 20, -6)):
+                with self.subTest(writer=save.__name__, offsets=offsets):
+                    damaged = bytearray(original)
+                    for offset in offsets:
+                        damaged[offset] += -1 if offsets == (directory + 20,) else 1
+                    if -6 in offsets:
+                        damaged[directory:directory] = b"x"
+                    self.safe(path).write_bytes(damaged)
+                    self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
+
+    def test_invalid_worker_outputs_with_streamed_zip64(self):
+        path = self.outputs / "last.npz"
+        stream = io.BytesIO()
+        with patch.object(stream, "seek", side_effect=io.UnsupportedOperation), patch.object(zipfile, "ZIP_FILECOUNT_LIMIT", 0):
+            np.savez_compressed(stream, answer=42)
+        contents = bytearray(stream.getvalue())
+        counts = contents.index(b"PK\x06\x06") + 24
+        contents[-14:-10] = b"\xff" * 4
+        self.safe(path).write_bytes(contents)
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(snapshot(self.golden), snapshot(self.outputs))
+        directory = contents.index(b"PK\x01\x02")
+        for offset in (14, 44, 52, counts, counts + 8, directory + 20):
+            with self.subTest(offset=offset):
+                damaged = contents.copy()
+                damaged[offset] = (damaged[offset] - 1) % 256
+                self.safe(path).write_bytes(damaged)
+                self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
 
     def test_invalid_worker_outputs_in_records(self):
         samples = np.zeros(2, dtype=[("id", "i4"), ("pose", [("xyz", "f8", 3), ("angle", "c16")])])
