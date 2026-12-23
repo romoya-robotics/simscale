@@ -15,6 +15,9 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
 from functools import partial
 from pathlib import Path
+from tokenize import TokenError
+from zipfile import BadZipFile
+from zlib import error as ZlibError
 
 import h5py
 import numpy as np
@@ -181,17 +184,47 @@ def assert_layer_units(stage, usd, usd_geom) -> None:
     print(f"[CHECK] {len(layers)} layers have the expected units")
 
 
+def require_finite(values: np.ndarray, location: str) -> None:
+    if values.dtype.names:
+        for name in values.dtype.names:
+            require_finite(values[name], f"{location}.{name}")
+    elif isinstance(h5py.check_vlen_dtype(values.dtype), np.dtype):
+        for row in values.flat:
+            require_finite(row, location)
+    elif values.dtype.kind in "fc" and not (finite := np.isfinite(values)).all():
+        raise CheckFailed(f"{location} contains a nonfinite value: {values[~finite][0]}")
+
+
 def read_arrays(path: Path) -> dict[str, np.ndarray]:
     if path.suffix == ".npz":
-        with np.load(path) as data:
-            arrays = {key: data[key] for key in data.files}
+        arrays = {}
+        try:
+            data = np.load(path, allow_pickle=False)
+            if not isinstance(data, np.lib.npyio.NpzFile):
+                raise ValueError("found a single array")
+            with data:
+                members = data.zip.infolist()
+                start = min((member.header_offset for member in members), default=data.zip.start_dir)
+                # A ZIP file ends with a 22-byte record and its comment. The record ends with the comment length.
+                data.zip.fp.seek(-22 - len(data.zip.comment), os.SEEK_END)
+                end = data.zip.fp.read(22)
+                if start != 0 or (end[:4], end[20:]) != (b"PK\5\6", len(data.zip.comment).to_bytes(2, "little")):
+                    raise ValueError("found data outside the archive")
+                for member in members:
+                    key = member.filename.removesuffix(".npy")
+                    if key in arrays:
+                        raise ValueError(f"duplicate array {key!r}")
+                    with data.zip.open(member) as stream:
+                        arrays[key] = np.lib.format.read_array(stream, allow_pickle=False)
+                        if stream.read(1):
+                            raise ValueError(f"{member.filename} contains data after the array")
+        except (EOFError, ValueError, TokenError, BadZipFile, ZlibError) as error:
+            raise CheckFailed(f"{path}: expected an NPZ archive: {error}") from error
     else:
         with h5py.File(path, "r") as file:
             arrays = {item.name.removeprefix("/"): item[()] for item in datasets(file)}
     for key, value in arrays.items():
-        values = np.asarray(value)
-        if values.dtype.kind in "fc" and not (finite := np.isfinite(values)).all():
-            raise CheckFailed(f"{path}:{key} contains a nonfinite value: {values[~finite][0]}")
+        require_finite(np.asarray(value), f"{path}:{key}")
     return arrays
 
 
