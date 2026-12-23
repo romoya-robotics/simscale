@@ -10,6 +10,7 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
+import zipfile
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
@@ -183,8 +184,16 @@ def assert_layer_units(stage, usd, usd_geom) -> None:
 
 def read_arrays(path: Path) -> dict[str, np.ndarray]:
     if path.suffix == ".npz":
-        with np.load(path) as data:
-            arrays = {key: data[key] for key in data.files}
+        with zipfile.ZipFile(path) as archive:
+            arrays = {}
+            for member in archive.infolist():
+                key = member.filename.removesuffix(".npy")
+                if key in arrays:
+                    raise CheckFailed(f"{path}: duplicate array {key!r}")
+                with archive.open(member) as stream:
+                    arrays[key] = np.lib.format.read_array(stream, allow_pickle=False)
+                    if stream.read(1):
+                        raise CheckFailed(f"{path}:{member.filename} contains data after the array")
     else:
         with h5py.File(path, "r") as file:
             arrays = {item.name.removeprefix("/"): item[()] for item in datasets(file)}
