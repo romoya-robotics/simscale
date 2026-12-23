@@ -4,8 +4,10 @@ import fcntl
 import json
 import os
 import shutil
+import site
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 from collections.abc import Callable, Sequence
@@ -320,28 +322,122 @@ def golden_camera_args() -> tuple[str, ...]:
     return ()
 
 
-def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace, *, helper: Path | None = None) -> int:
+def golden_site_source() -> str:
+    return f"""import site
+import sys
+from functools import cache
+from importlib.metadata import distributions
+from pathlib import Path
+
+projects = ("simscale", "simscale_teleop", "joylo", "simscale_control")
+archive = Path(sys.prefix).resolve()
+
+def live_source(entry):
+    path = Path(entry).resolve()
+    if path.is_relative_to(archive):
+        return False
+    for root in (path, *path.parents):
+        if root.name in ("site-packages", "dist-packages"):
+            return False
+        for name in projects:
+            package = root / name
+            if (package / "__init__.py").is_file() and (
+                path == root or path.is_relative_to(package) or path.is_relative_to(root / "scripts")
+            ):
+                return True
+        if (root / "simscale/__init__.py").is_file() and path == root / "packages":
+            return True
+    return False
+
+def exclude_live_source(entry):
+    if live_source(entry):
+        return None
+    raise ImportError
+
+@cache
+def project_hooks(directory):
+    owned = set()
+    for project in projects:
+        for dist in distributions(name=project, path=[directory]):
+            files = dist.files
+            if files is None:
+                owned.add(f"__editable__.{{project}}-{{dist.version}}.pth")
+            else:
+                owned.update(str(item) for item in files if item.suffix == ".pth")
+    return owned
+
+addpackage = site.addpackage
+
+def add_dependency(sitedir, name, known_paths):
+    if name in project_hooks(sitedir):
+        return known_paths
+    return addpackage(sitedir, name, known_paths)
+
+sys.path_hooks.insert(0, exclude_live_source)
+for entry in tuple(sys.path_importer_cache):
+    if live_source(entry):
+        sys.path_importer_cache[entry] = None
+site.addpackage = add_dependency
+try:
+    for directory in {site.getsitepackages()!r}:
+        site.addsitedir(directory)
+finally:
+    site.addpackage = addpackage
+    sys.path[:] = [entry for entry in sys.path if not live_source(entry)]
+"""
+
+
+def golden_python(root: Path) -> Path:
+    python = root / "bin/python"
+    python.parent.mkdir()
+    python.symlink_to(sys.executable)
+    home = Path(sys.executable).resolve().parent
+    (root / "pyvenv.cfg").write_text(f"home = {home}\ninclude-system-site-packages = false\n")
+    paths = (sysconfig.get_path("stdlib"), sysconfig.get_config_var("DESTSHARED"), "..",
+             "../packages/simscale_teleop", "../packages/joylo", "../packages/robot_control", "../scripts/checks")
+    python.with_suffix("._pth").write_text("\n".join(paths) + "\nimport site\n")
+    for name in ("python3", "python3.12"):
+        python.with_name(name).symlink_to("python")
+        python.with_name(name + "._pth").symlink_to("python._pth")
+    runtime = Path(site.getsitepackages([str(root)])[0])
+    runtime.mkdir(parents=True)
+    (runtime / "_simscale_golden_site.py").write_text(golden_site_source())
+    (runtime / "dependencies.pth").write_text("import _simscale_golden_site\n")
+    return python
+
+
+def run_golden(names: Sequence[str], argv: list[str], args: argparse.Namespace) -> int:
     with golden_files(write=True), tempfile.TemporaryDirectory() as temporary:
         assert_golden_code()
         root = Path(temporary)
+        checks = subprocess.check_output([*GOLDEN_GIT, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                                          "--", "scripts/checks", ":(exclude)scripts/checks/data/golden"], cwd=REPO_ROOT)
         archive = root / "source.tar"
         subprocess.run([*GOLDEN_GIT, "archive", f"--output={archive}", GOLDEN_CODE_COMMIT,
-                        "--", "simscale", "scripts", "objects", "packages"], cwd=REPO_ROOT, check=True)
+                        "--", "simscale", "scripts", "objects", "packages", ":(exclude)scripts/checks"],
+                       cwd=REPO_ROOT, check=True)
         with tarfile.open(archive) as source:
             source.extractall(root, filter="data")
+        for name in os.fsdecode(checks).split("\0"):
+            if (REPO_ROOT / name).is_file():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / name, root / name)
         script = Path("scripts/checks", Path(argv[0]).name)
-        (root / script.parent).mkdir(exist_ok=True)
-        for path in (script, script.with_name("check_common.py")):
-            shutil.copyfile(REPO_ROOT / path, root / path)
-        if helper is not None:
-            (root / script.parent / helper.name).symlink_to(helper.resolve())
-        paths = (".", "packages/simscale_teleop", "packages/joylo", os.getenv("PYTHONPATH"))
-        env = os.environ.copy()
-        env["PYTHONPATH"] = os.pathsep.join(filter(None, paths))
-        env["_SIMSCALE_GOLDEN_ROOT"] = str(root.resolve())
+        python = golden_python(root)
         output = root / "output"
-        code = subprocess.run([sys.executable, str(script), *argv[1:], "--output-dir", str(output)],
-                              cwd=root, env=env).returncode
+        env = dict(os.environ, PYTHONPATH="", __PYVENV_LAUNCHER__=str(python),
+                   _SIMSCALE_GOLDEN_ROOT=str(root.resolve()))
+        env.pop("PYTHONEXECUTABLE", None)
+        env.pop("PYTHONHOME", None)
+        with ExitStack() as resources:
+            bin_dir = str(python.parent)
+            if os.pathsep in bin_dir:
+                directory = os.open(root, os.O_RDONLY)
+                resources.callback(os.close, directory)
+                bin_dir = f"/proc/{os.getpid()}/fd/{directory}/bin"
+            env["PATH"] = os.pathsep.join([bin_dir, *os.get_exec_path(env)])
+            code = subprocess.run([sys.executable, str(script), *argv[1:], "--output-dir", str(output)],
+                                  cwd=root, env=env).returncode
         if code:
             return code
         assert_golden_code()

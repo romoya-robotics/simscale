@@ -3,7 +3,6 @@ import asyncio
 import importlib.metadata
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -16,8 +15,7 @@ from unittest.mock import NonCallableMock, patch
 import check_common
 import h5py
 import numpy as np
-from check_yam_demos import CHECKS, Demo
-from simscale.datasets.metadata import read_asset_paths
+from check_yam_demos import Demo
 
 OUTPUT_NAMES = ("yam_mimic.npz",)
 
@@ -173,10 +171,11 @@ if __name__ == "__main__":
     if args.repeat:
         raise SystemExit(check_common.run_twice(OUTPUT_NAMES, sys.argv))
     if args.write_golden:
-        with patch.dict(os.environ, PYTHONPATH=str(CHECKS)):
-            raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args))
+        raise SystemExit(check_common.run_golden(OUTPUT_NAMES, [sys.argv[0], *flags], args))
     args.output_dir = check_common.create_output_dir(parser, args.output_dir)
     if args.demo is None:
+        from simscale.datasets.metadata import read_asset_paths
+
         raise SystemExit(run_mimic(args, flags))
 
     demo = Demo[args.demo]
@@ -254,3 +253,5 @@ if __name__ == "__main__":
                 traceback.print_exc()
             module.simulation_app.close(exit_code)
     raise SystemExit(exit_code)
+else:
+    from simscale.datasets.metadata import read_asset_paths
