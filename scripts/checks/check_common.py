@@ -220,9 +220,10 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                         value = arrays[key]
                         if value.dtype.names is not None and value.nbytes:
                             # NumPy copies fields from streams and leaves record padding uninitialized.
-                            stream.seek(-value.nbytes, os.SEEK_CUR)
-                            if stream.readinto(value.ravel(order="K").view(np.uint8)) != value.nbytes:
-                                raise ValueError(f"{member.filename} has incomplete record data")
+                            if has_record_padding(value.dtype):
+                                stream.seek(-value.nbytes, os.SEEK_CUR)
+                                if stream.readinto(value.ravel(order="K").view(np.uint8)) != value.nbytes:
+                                    raise ValueError(f"{member.filename} has incomplete record data")
                             arrays[key] = value.view(np.dtype(value.dtype, metadata={"stored_record": True}))
                         if stream.read(1):
                             raise ValueError(f"{member.filename} contains data after the array")
@@ -258,6 +259,20 @@ class Difference:
     def __post_init__(self) -> None:
         if self.values is not None and self.values < 1:
             raise ValueError(f"Expected a positive difference count, found {self.values}")
+
+
+def has_record_padding(dtype: np.dtype) -> bool:
+    if dtype.subdtype:
+        return has_record_padding(dtype.subdtype[0])
+    if dtype.names is None:
+        return False
+    offset = 0
+    for name in dtype.names:
+        field, start = dtype.fields[name][:2]
+        if start != offset or has_record_padding(field):
+            return True
+        offset += field.itemsize
+    return offset != dtype.itemsize
 
 
 def same_dtype(a: np.dtype, b: np.dtype) -> bool:

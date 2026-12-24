@@ -76,6 +76,26 @@ class ComparisonTest(unittest.TestCase):
                         self.assertEqual([diff.values for diff in found], [1])
                         self.assertIn(f"records{index}", found[0].message)
 
+    def test_npz_nested_record_differences(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "records.npz"
+        for aligned in (False, True):
+            with self.subTest(aligned=aligned):
+                pair = np.dtype("u1,u2", align=aligned)
+                dtype = np.dtype([("samples", pair, (2,))])
+                raw = bytearray(range(dtype.itemsize))
+                records = np.frombuffer(raw, dtype)
+                path.resolve().relative_to(root)
+                np.savez_compressed(path, records=records)
+                first = check_common.read_arrays(path)
+                self.assertEqual(first["records"].tobytes(), raw)
+                raw[pair.itemsize + 1] ^= 1
+                path.resolve().relative_to(root)
+                np.savez_compressed(path, records=records)
+                found = check_common.compare_arrays(path.name, first, check_common.read_arrays(path))
+                self.assertEqual([diff.values for diff in found], [1])
+                self.assertIn("records[0]", found[0].message)
+
     def test_each_array_difference_is_reported(self):
         values = np.arange(6, dtype=np.float32).reshape(2, 3)
         one_ulp, negative_zero = values.copy(), values.copy()
