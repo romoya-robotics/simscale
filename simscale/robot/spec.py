@@ -18,6 +18,7 @@ from pathlib import Path
 import yaml
 
 from simscale.configs.loader import deep_merge
+from simscale.robot.manipulator import GripperSpec, Side, gripper_endpoint_m
 
 _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs", "robot")
 
@@ -26,14 +27,81 @@ _ROBOT_CFG_DIR = os.path.join(Path(__file__).resolve().parent.parent, "configs",
 _CONTACT_SENSOR_SUFFIX = "_contact"
 
 
-class RobotSpec:
-    """Structured, read-only view over a robot's ``configs/robot/<name>.yaml``.
+def _read_robot_yaml(name: str) -> dict:
+    return yaml.safe_load(Path(_ROBOT_CFG_DIR, f"{name}.yaml").read_text(encoding="utf-8"))
 
-    Property accessors return the parsed sub-dicts as-is; the typed accessors below them
-    return calibrated values in the shapes the rest of the codebase expects (tuples for
-    poses, floats for joint positions). ``raw`` is the full parsed document — an escape
-    hatch for fields that do not yet have a dedicated accessor.
-    """
+
+YAM_LEGACY_OPENINGS_M = (-0.0475, -0.0475)
+_FingerPair = tuple[float | None, float | None]
+
+
+def gripper_defaults_m(value: object) -> tuple[_FingerPair, _FingerPair]:
+    def pair_m(raw: object) -> _FingerPair:
+        if not isinstance(raw, (tuple, list)):
+            raw = (raw, raw)
+        if len(raw) != 2:
+            raise ValueError(f"Invalid gripper defaults in m: {value!r}")
+        try:
+            return tuple(None if x is None else gripper_endpoint_m(x) for x in raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid gripper defaults in m: {value!r}") from exc
+
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        raise ValueError(f"Invalid gripper defaults in m: {value!r}")
+    return pair_m(value[0]), pair_m(value[1])
+
+
+def pending_joint_positions(positions: dict, prior_m: _FingerPair) -> dict:
+    pending = dict(positions.items())
+    for joint, open_m in zip(("left_finger", "right_finger"), prior_m, strict=True):
+        if (value := pending.get(joint)) is not None and gripper_endpoint_m(value) == open_m:
+            pending[joint] = None
+    return pending
+
+
+def normalize_gripper_positions(raw: dict | None) -> None:
+    if isinstance(raw, dict) and isinstance(gripper := raw.get("gripper"), dict):
+        for side in Side:
+            for key in (f"{side.value}_finger_open_pos", f"{side.value}_finger_closed_pos"):
+                if key in gripper:
+                    gripper[key] = gripper_endpoint_m(gripper[key])
+
+
+def migrate_robot_config(config: dict) -> dict:
+    """Prepare a saved task for cfg.from_dict without restoring derived gripper records."""
+    result = deepcopy(config)
+    if isinstance(resolved := result.get("_resolved_config"), dict):
+        normalize_gripper_positions(resolved.get("robot"))
+    match result:
+        case {"_gripper_defaults_m": _} | {
+            "_robot_spec": {"name": "yam", "raw": {"arms": _, "cameras": _, "fingers": _, "gripper": _}},
+            "scene": {
+                "left_arm": {"init_state": {"joint_pos": {"left_finger": _, "right_finger": _}}},
+                "right_arm": {"init_state": {"joint_pos": {"left_finger": _, "right_finger": _}}},
+            },
+        }:
+            defaults_m = gripper_defaults_m(result.get("_gripper_defaults_m", YAM_LEGACY_OPENINGS_M))
+            for side, prior_m in zip(Side, defaults_m, strict=True):
+                match result.get("scene", {}).get(f"{side.value}_arm"):
+                    case {"init_state": {"joint_pos": dict() as positions} as state}:
+                        state["joint_pos"] = pending_joint_positions(positions, prior_m)
+            result["_gripper_defaults_m"] = (None, None)
+    robot = result.get("_robot_spec")
+    if isinstance(robot, dict):
+        robot.pop("_grippers", None)
+        sections = {"arms", "cameras", "controller", "controller_randomization", "fingers", "grasp", "gripper", "physics"}
+        legacy_fields = {"model", "models", "attach_link", "finger_friction",
+                         "left_finger_open_pos", "left_finger_closed_pos", "right_finger_open_pos", "right_finger_closed_pos"}
+        if (isinstance(raw := robot.get("raw"), dict) and robot.get("name") == "yam" and sections <= raw.keys()
+                and isinstance(gripper := raw["gripper"], dict) and legacy_fields <= gripper.keys()):
+            robot["raw"] = RobotSpec("yam", raw).raw
+        else:
+            normalize_gripper_positions(raw)
+    return result
+
+
+class RobotSpec:
+    """Robot YAML settings with gripper calibration validated at construction and on access."""
 
     def __init__(self, name: str, data: dict):
         """Wrap a parsed robot-calibration document.
@@ -43,7 +111,36 @@ class RobotSpec:
             data (dict): The parsed ``configs/robot/<name>.yaml`` document.
         """
         self.name = name
-        self.raw = data
+        self.raw = deepcopy(data)
+        normalize_gripper_positions(self.raw)
+        if (name == "yam" and isinstance(self.raw, dict) and {"arms", "fingers", "cameras"} <= self.raw.keys()
+                and isinstance(gripper := self.raw.get("gripper"), dict)
+                and not {"command_joint", "mirror_joints"}.intersection(gripper)):
+            defaults = _read_robot_yaml(name)["gripper"]
+            gripper.update({key: defaults[key] for key in ("command_joint", "mirror_joints")})
+        self.grippers_by_side()
+
+    def grippers_by_side(self) -> dict[Side, GripperSpec]:
+        if not isinstance(self.raw, dict):
+            raise ValueError(f"Expected a robot mapping, got {self.raw!r}")
+        gripper = self.raw.get("gripper")
+        if not isinstance(gripper, dict):
+            raise ValueError(f"Expected a gripper mapping, got {gripper!r}")
+        mirrors = gripper.get("mirror_joints")
+        if not isinstance(mirrors, list):
+            raise ValueError(f"Expected a list of mirror_joints, got {mirrors!r}")
+        return {
+            side: GripperSpec(
+                command_joint=gripper.get("command_joint"),
+                mirror_joints=tuple(mirrors),
+                open_m=gripper.get(f"{side.value}_finger_open_pos"),
+                closed_m=gripper.get(f"{side.value}_finger_closed_pos"),
+            )
+            for side in Side
+        }
+
+    def gripper_for(self, side: Side) -> GripperSpec:
+        return self.grippers_by_side()[side]
 
     # ---- gripper -------------------------------------------------------
     @property
@@ -115,7 +212,7 @@ class RobotSpec:
         Returns:
             float: The finger's fully-open linear joint position in meters.
         """
-        return self.raw["gripper"][f"{side}_finger_open_pos"]
+        return self.gripper_for(Side(side)).open_m
 
     def finger_closed(self, side: str) -> float:
         """Closed joint position of one finger.
@@ -126,7 +223,7 @@ class RobotSpec:
         Returns:
             float: The finger's fully-closed linear joint position in meters.
         """
-        return self.raw["gripper"][f"{side}_finger_closed_pos"]
+        return self.gripper_for(Side(side)).closed_m
 
     @property
     def gripper_delta_per_step(self) -> float:
@@ -474,9 +571,7 @@ def get_robot(name: str = "yam", overrides: dict | None = None) -> RobotSpec:
     ``overrides`` is an optional nested dict deep-merged over the parsed YAML before the
     spec is built — the generic channel through which a task can override *any* robot
     property (e.g. ``{"physics": {"disable_gravity": False}}`` or ``{"controller":
-    {"joint1": {"stiffness": 60.0}}}``). Because every :class:`RobotSpec` accessor reads lazily from
-    the merged document, no per-field wiring is needed: a key present in the YAML is
-    overridable here. Callers that want the robot's own defaults pass ``overrides=None``.
+    {"joint1": {"stiffness": 60.0}}}``). The spec parses gripper limits after this merge.
 
     Args:
         name (str): Robot name (the YAML stem under ``configs/robot/``).
@@ -485,9 +580,7 @@ def get_robot(name: str = "yam", overrides: dict | None = None) -> RobotSpec:
     Returns:
         RobotSpec: The parsed, structured spec (with overrides applied if given).
     """
-    path = os.path.join(_ROBOT_CFG_DIR, f"{name}.yaml")
-    with open(path, "r") as f:
-        data = yaml.safe_load(f)
+    data = _read_robot_yaml(name)
     if overrides:
         data = deep_merge(data, overrides)
     return RobotSpec(name, data)

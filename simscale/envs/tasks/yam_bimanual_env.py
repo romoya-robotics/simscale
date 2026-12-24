@@ -21,14 +21,33 @@ from simscale.domain_randomization import DomainRandomizationManager
 from simscale.envs.manipulation_env import ManipulationEnv
 from simscale.objects.physics import iter_physics_fragments, spawn_from_usd_with_rigid_body_ccd
 from simscale.rendering import camera_config
-from simscale.robot.spec import get_robot
+from simscale.robot.manipulator import Side
+from simscale.robot.spec import (
+    YAM_LEGACY_OPENINGS_M, get_robot, gripper_defaults_m, normalize_gripper_positions, pending_joint_positions,
+)
 from simscale.robot.yam import ROBOT, YamActionLayout, YamRobot
+from simscale.utils.physics_events import resolve_env_ids
 from simscale.utils.recorders import (
     LeRobotRecorderManager,
     ManualControlRecorderManager,
 )
 
 from .yam_bimanual_env_cfg import YamBimanualEnvCfg
+
+
+_FINGER_JOINTS = (YamActionLayout.GRIPPER_DRIVE_JOINT, YamActionLayout.MIRROR_JOINT)
+
+
+class _PendingJointPositions(dict[str, float | None]):
+    # Isaac Lab checks scalar types through indexing, but saves items() and accepts None on import.
+    def __init__(self, positions: dict[str, float]):
+        super().__init__(positions)
+        self._open_m = {joint: positions[joint] for joint in _FINGER_JOINTS}
+        self.update(dict.fromkeys(_FINGER_JOINTS))
+
+    def __getitem__(self, joint: str) -> float | None:
+        value = super().__getitem__(joint)
+        return self._open_m[joint] if value is None and joint in self._open_m else value
 
 
 def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
@@ -103,6 +122,7 @@ def _apply_resolved_config(cfg: YamBimanualEnvCfg, cfg_yaml: dict) -> None:
     # Keep the resolved mode and variant settings with the environment configuration.
     # Task managers and MimicGen signals use these settings at runtime.
     cfg._resolved_config = deepcopy(cfg_yaml)
+    normalize_gripper_positions(cfg._resolved_config.get("robot"))
     cfg.grasp_assist = deepcopy(cfg_yaml.get('grasp_assist') or {})
 
     # A grasp-assist mechanism that creates runtime joints needs independent physics scenes.
@@ -241,14 +261,7 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
     cfg._object_names = list((cfg_yaml.get('objects') or {}).keys())
     _apply_resolved_config(cfg, cfg_yaml)
 
-    # Resolve the task's robot/gripper selector once, then use the same spec for
-    # contact-sensor geometry, scene construction, and the runtime robot model.
-    robot_overrides = cfg_yaml.get('robot')
-    robot_spec = (
-        get_robot(ROBOT.name, overrides=robot_overrides)
-        if robot_overrides
-        else ROBOT
-    )
+    robot_spec = get_robot(ROBOT.name, overrides=cfg_yaml.get("robot"))
     cfg._robot_spec = robot_spec
     print(f"[INFO] Creating {env_name} in {mode} mode with {robot_spec.name} ({robot_spec.gripper_model} gripper)")
 
@@ -296,6 +309,10 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
         product_layout=kwargs.pop("ovrtx_product_layout", None),
     )
     cfg.scene.build_from_spec(robot_spec, renderer_cfg=renderer_cfg)
+    for side in Side:
+        state = getattr(cfg.scene, f"{side.value}_arm").init_state
+        state.joint_pos = _PendingJointPositions(state.joint_pos)
+    cfg._gripper_defaults_m = (None, None)
     cfg.configure_finger_friction(robot_spec)
     cfg.configure_controller_randomization(robot_spec)
 
@@ -484,6 +501,21 @@ class YamBimanualEnv(ManipulationEnv):
             **kwargs: Additional keyword arguments forwarded to the parent and used
                 for optional features (enable_gripper_grasp_clamp, etc.).
         """
+        robot_spec = deepcopy(getattr(cfg, "_robot_spec", ROBOT))
+        self._gripper_specs = robot_spec.grippers_by_side()
+        previous_m = gripper_defaults_m(getattr(cfg, "_gripper_defaults_m", YAM_LEGACY_OPENINGS_M))
+        defaults_m = []
+        for side, prior_m in zip(Side, previous_m, strict=True):
+            state = getattr(cfg.scene, f"{side.value}_arm").init_state
+            positions = pending_joint_positions(state.joint_pos, prior_m)
+            open_m = self._gripper_specs[side].open_m
+            defaults_m.append(tuple(open_m if positions.get(joint) is None else None for joint in _FINGER_JOINTS))
+            for joint in _FINGER_JOINTS:
+                if positions.get(joint) is None:
+                    positions[joint] = open_m
+            state.joint_pos = positions
+        cfg._gripper_defaults_m = tuple(defaults_m)
+
         # This env records via a custom ManualControlRecorderManager (manual save/discard),
         # so the cfg.recorders is withheld during super().__init__ (which would build its own
         # recorder) and the custom manager is attached just below.
@@ -509,8 +541,7 @@ class YamBimanualEnv(ManipulationEnv):
         # are a robot property (configs/robot/yam.yaml grasp:); the default grasp target is the
         # object the arms grasp (set on cfg._grasp_target in make_task_env, else "obj_0").
         grasp_target = getattr(self.cfg, "_grasp_target", "obj_0")
-        self.robot = YamRobot(self.scene, grasp_target=grasp_target,
-                              spec=getattr(self.cfg, "_robot_spec", ROBOT))
+        self.robot = YamRobot(self.scene, grasp_target=grasp_target, spec=robot_spec)
 
         # Teleoperation-only grasp-preview overlay: a red/green inter-finger beam showing
         # whether closing each gripper would grasp an object. Always on during teleop
@@ -571,6 +602,13 @@ class YamBimanualEnv(ManipulationEnv):
         print(f"[INFO] - Grasp detector initialized")
         print(f"[INFO] - Domain randomization: {self._domain_rand_manager.is_enabled if self._domain_rand_manager else False}")
 
+    def _gripper_position_m(self, side: Side) -> torch.Tensor:
+        arm = self.scene[f"{side.value}_arm"]
+        return arm.data.joint_pos.torch[:, arm.joint_names.index(YamActionLayout.GRIPPER_DRIVE_JOINT)]
+
+    def _previous_gripper_command_m(self, side: Side, previous_m: torch.Tensor) -> torch.Tensor:
+        return torch.where(self.episode_length_buf == 0, self._gripper_position_m(side), previous_m)
+
     def step(self, actions):
         """Execute one simulation step.
 
@@ -607,21 +645,25 @@ class YamBimanualEnv(ManipulationEnv):
 
             left_grasping, right_grasping = self.robot.is_grasping()
 
-            max_left = torch.clamp(left_actual + self.gripper_grasp_clamp_extra,
-                                   max=self.robot.spec.finger_closed('left'))
-            max_right = torch.clamp(right_actual + self.gripper_grasp_clamp_extra,
-                                    max=self.robot.spec.finger_closed('right'))
+            left = self._gripper_specs[Side.LEFT]
+            right = self._gripper_specs[Side.RIGHT]
+            left_limit = left.grasp_limit_m(left_actual, self.gripper_grasp_clamp_extra)
+            right_limit = right.grasp_limit_m(right_actual, self.gripper_grasp_clamp_extra)
+            left_command = actions[:, left_gripper_idx:left_gripper_idx + 1]
+            right_command = actions[:, right_gripper_idx:right_gripper_idx + 1]
+            clamp_left = left_grasping.unsqueeze(-1) & left.past_limit(left_command, left_limit)
+            clamp_right = right_grasping.unsqueeze(-1) & right.past_limit(right_command, right_limit)
 
             if self._gripper_clamp_verbose:
-                left_clamping_now = bool(left_grasping[0]) and bool(actions[0, left_gripper_idx] > max_left[0, 0])
-                right_clamping_now = bool(right_grasping[0]) and bool(actions[0, right_gripper_idx] > max_right[0, 0])
+                left_clamping_now = bool(clamp_left[0, 0])
+                right_clamping_now = bool(clamp_right[0, 0])
                 if left_clamping_now and not self._prev_left_grasping:
-                    print(f"[GRIPPER CLAMP] Left arm: clamping started (cmd={actions[0, left_gripper_idx].item():.4f} -> {max_left[0, 0].item():.4f}, actual={left_actual[0, 0].item():.4f})")
+                    print(f"[GRIPPER CLAMP] Left arm: clamping started (cmd={left_command[0, 0].item():.4f} -> {left_limit[0, 0].item():.4f}, actual={left_actual[0, 0].item():.4f})")
                 elif not left_clamping_now and self._prev_left_grasping:
                     print(f"[GRIPPER CLAMP] Left arm: clamping ended")
 
                 if right_clamping_now and not self._prev_right_grasping:
-                    print(f"[GRIPPER CLAMP] Right arm: clamping started (cmd={actions[0, right_gripper_idx].item():.4f} -> {max_right[0, 0].item():.4f}, actual={right_actual[0, 0].item():.4f})")
+                    print(f"[GRIPPER CLAMP] Right arm: clamping started (cmd={right_command[0, 0].item():.4f} -> {right_limit[0, 0].item():.4f}, actual={right_actual[0, 0].item():.4f})")
                 elif not right_clamping_now and self._prev_right_grasping:
                     print(f"[GRIPPER CLAMP] Right arm: clamping ended")
 
@@ -630,16 +672,8 @@ class YamBimanualEnv(ManipulationEnv):
 
             # Apply each mask on the device; testing .any() in Python would
             # synchronize CUDA with the host on every control step.
-            actions[:, left_gripper_idx:left_gripper_idx + 1] = torch.where(
-                left_grasping.unsqueeze(-1) & (actions[:, left_gripper_idx:left_gripper_idx + 1] > max_left),
-                max_left,
-                actions[:, left_gripper_idx:left_gripper_idx + 1]
-            )
-            actions[:, right_gripper_idx:right_gripper_idx + 1] = torch.where(
-                right_grasping.unsqueeze(-1) & (actions[:, right_gripper_idx:right_gripper_idx + 1] > max_right),
-                max_right,
-                actions[:, right_gripper_idx:right_gripper_idx + 1]
-            )
+            left_command[:] = torch.where(clamp_left, left_limit, left_command)
+            right_command[:] = torch.where(clamp_right, right_limit, right_command)
 
         # The action drives only left_finger; mirror it onto right_finger for both arms.
         left_arm = self.scene["left_arm"]
@@ -675,6 +709,10 @@ class YamBimanualEnv(ManipulationEnv):
         if manager is not None:
             manager.cleanup()
         super().close()
+
+    def reset_to(self, state, env_ids=slice(None), seed=None, is_relative=False):
+        self.reset_success_check(resolve_env_ids(self, env_ids))
+        return super().reset_to(state, env_ids=env_ids, seed=seed, is_relative=is_relative)
 
     def reset(self, warm_up=True, seed=None, env_ids=None, options=None):
         """Reset the environment with optional warm-up simulation steps.

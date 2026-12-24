@@ -31,6 +31,7 @@ from simscale.utils.assets import load_asset_size
 from simscale.utils.grasp import build_grasp_assists
 from simscale.utils.task_logic import check_pick_success
 from simscale.configs import table_position
+from simscale.robot.manipulator import Side
 from simscale.robot.yam.action import YamActionLayout
 
 
@@ -136,12 +137,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         self.grasp_assists = build_grasp_assists(self, cfg.grasp_assist)
         for assist in self.grasp_assists.values():
             assist.reset()
-        self._prev_right_gripper_command = torch.full(
-            (self.num_envs,),
-            self.robot.spec.finger_open("right"),
-            dtype=torch.float32,
-            device=self.device,
-        )
+        self._prev_right_gripper_command = self._gripper_position_m(Side.RIGHT).clone()
         # Prevent a just-released runtime joint from re-engaging on residual contact. A later
         # closing command explicitly re-arms that environment for a retry.
         self._right_handle_fixed_joint_release_blocked = torch.zeros(
@@ -226,9 +222,7 @@ class PutChargerInDrawerManager(YamBimanualEnv):
         for assist in getattr(self, "grasp_assists", {}).values():
             assist.reset(env_ids)
         if hasattr(self, "_prev_right_gripper_command"):
-            self._prev_right_gripper_command[env_ids] = self.robot.spec.finger_open(
-                "right"
-            )
+            self._prev_right_gripper_command[env_ids] = self._gripper_position_m(Side.RIGHT)[env_ids]
             self._right_handle_fixed_joint_release_blocked[env_ids] = False
         # Clear charger-Z history; the stability gate will re-arm once the buffer refills.
         self._charger_z_history[env_ids] = 0.0
@@ -499,8 +493,10 @@ class PutChargerInDrawerManager(YamBimanualEnv):
                 actions, dtype=torch.float32, device=self.device
             )
         right_command = action_tensor[:, YamActionLayout.RIGHT_GRIPPER]
-        opening = right_command < (self._prev_right_gripper_command - 1.0e-6)
-        closing = right_command > (self._prev_right_gripper_command + 1.0e-6)
+        gripper = self._gripper_specs[Side.RIGHT]
+        previous_m = self._previous_gripper_command_m(Side.RIGHT, self._prev_right_gripper_command)
+        opening = gripper.opens(previous_m, right_command, 1.0e-6)
+        closing = gripper.closes(previous_m, right_command, 1.0e-6)
         self._right_handle_fixed_joint_release_blocked[closing] = False
 
         release_now = opening & handle_assist.engaged

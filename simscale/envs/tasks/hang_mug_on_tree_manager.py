@@ -18,6 +18,7 @@ from simscale.utils.task_logic import check_pick_success, check_hang_success
 from simscale.utils.grasp import build_grasp_assists
 from simscale.utils.assets import load_asset_size, OBJ_Z_OFFSET
 from simscale.configs import table_position
+from simscale.robot.manipulator import Side
 from simscale.robot.yam import YamActionLayout
 
 
@@ -134,9 +135,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         self._left_assist_released_for_handover = torch.zeros(
             num_envs, dtype=torch.bool, device=self.device
         )
-        self._prev_left_gripper_command = torch.full(
-            (num_envs,), self.robot.spec.finger_open("left"), dtype=torch.float32, device=self.device
-        )
+        self._prev_left_gripper_command = self._gripper_position_m(Side.LEFT).clone()
 
         print(f"[INFO] HangMugOnTree Manager Environment initialized")
         _assist_desc = ", ".join(f"{n}:{type(a).__name__}" for n, a in self.grasp_assists.items()) or "none"
@@ -165,7 +164,7 @@ class HangMugOnTreeManager(YamBimanualEnv):
         self._stage3_anchor_mug_pos[env_ids] = 0.0
         self._right_grasp_seen_for_handover[env_ids] = False
         self._left_assist_released_for_handover[env_ids] = False
-        self._prev_left_gripper_command[env_ids] = self.robot.spec.finger_open("left")
+        self._prev_left_gripper_command[env_ids] = self._gripper_position_m(Side.LEFT)[env_ids]
         for assist in self.grasp_assists.values():
             assist.reset(env_ids)
 
@@ -186,7 +185,8 @@ class HangMugOnTreeManager(YamBimanualEnv):
             action_tensor = torch.as_tensor(actions, dtype=torch.float32, device=self.device)
 
         left_command = action_tensor[:, YamActionLayout.LEFT_GRIPPER]
-        opening_command = left_command < (self._prev_left_gripper_command - 1.0e-6)
+        previous_m = self._previous_gripper_command_m(Side.LEFT, self._prev_left_gripper_command)
+        opening_command = self._gripper_specs[Side.LEFT].opens(previous_m, left_command, 1.0e-6)
         release_now = (
             self._right_grasp_seen_for_handover
             & opening_command

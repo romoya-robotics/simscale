@@ -3,6 +3,8 @@
 
 # Prismatic finger joint positions in meters. Zero closes each jaw.
 gripper:
+  command_joint: left_finger
+  mirror_joints: [right_finger]
   # Baseline finger friction on both arms; grasp assist restores this value.
   # Static and dynamic coefficients are equal, with average combine mode.
   finger_friction: 2.0

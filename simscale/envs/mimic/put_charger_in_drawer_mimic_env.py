@@ -24,6 +24,7 @@ import isaaclab.utils.math as PoseUtils
 
 import simscale.utils.mimic_patches as mimic_utils
 from simscale.envs.mimic.yam_mimic_env import YamMimicEnv
+from simscale.robot.manipulator import Side
 from simscale.robot.yam import YamActionLayout
 
 from simscale.envs.tasks.put_charger_in_drawer_manager import PutChargerInDrawerManager
@@ -72,7 +73,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         self._left_placement_motion_delta_m = float(
             signals["left_placement_motion_delta_m"]
         )
-        self._left_gripper_release_delta_rad = float(
+        self._left_gripper_release_delta_m = float(
             signals["left_gripper_release_delta_rad"]
         )
         self._left_post_release_replay_steps = cfg.control_steps(
@@ -84,7 +85,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         self._drawer_closing_delta_m = float(
             signals["drawer_closing_started_delta_m"]
         )
-        self._right_gripper_release_delta_rad = float(
+        self._right_gripper_release_delta_m = float(
             signals["right_gripper_release_delta_rad"]
         )
         self._right_post_release_replay_steps = cfg.control_steps(
@@ -92,7 +93,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         )
         if self._right_motion_window_frames < 2:
             raise ValueError("right_motion_started_window_s must span >= 2 control steps")
-        if self._left_gripper_release_delta_rad <= 0.0:
+        if self._left_gripper_release_delta_m <= 0.0:
             raise ValueError("left_gripper_release_delta_rad must be > 0")
         if signals["left_post_release_replay_s"] <= 0:
             raise ValueError("left_post_release_replay_s must be > 0")
@@ -100,7 +101,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
             raise ValueError("drawer_closing_started_window_s must span >= 2 control steps")
         if self._drawer_closing_delta_m <= 0.0:
             raise ValueError("drawer_closing_started_delta_m must be > 0")
-        if self._right_gripper_release_delta_rad <= 0.0:
+        if self._right_gripper_release_delta_m <= 0.0:
             raise ValueError("right_gripper_release_delta_rad must be > 0")
         if signals["right_post_release_replay_s"] <= 0:
             raise ValueError("right_post_release_replay_s must be > 0")
@@ -234,7 +235,7 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         )
         print(
             "[INFO] - left_gripper_released: first opening command delta >= "
-            f"{self._left_gripper_release_delta_rad:.4f} m, armed after drawer_opened"
+            f"{self._left_gripper_release_delta_m:.4f} m, armed after drawer_opened"
         )
         print(
             "[INFO] - left_post_release_replay_done: first left-gripper opening "
@@ -472,22 +473,18 @@ class PutChargerInDrawerMimicEnv(PutChargerInDrawerManager, YamMimicEnv):
         right_motion_gate = prev_charger_lifted & ~prev_right_motion_started
         right_motion_started_raw = right_motion_gate & right_motion_candidate
 
-        # Absolute gripper commands become more negative while opening. Detect the
-        # first commanded opening increment after the drawer-open stage instead of
-        # waiting for grasp contact to disappear; contact loss can lag or jitter with
-        # object physics and would move the source boundary between replays.
         left_gripper_index = YamActionLayout.LEFT_GRIPPER
         left_gripper_command = self.action_manager.action[:, left_gripper_index]
         prev_left_gripper_command = self.action_manager.prev_action[:, left_gripper_index]
-        left_gripper_opening_command = (
-            prev_left_gripper_command - left_gripper_command
-        ) >= self._left_gripper_release_delta_rad
+        left_gripper_opening_command = self._gripper_specs[Side.LEFT].opened_by(
+            prev_left_gripper_command, left_gripper_command, self._left_gripper_release_delta_m
+        )
         right_gripper_index = YamActionLayout.RIGHT_GRIPPER
         right_gripper_command = self.action_manager.action[:, right_gripper_index]
         prev_right_gripper_command = self.action_manager.prev_action[:, right_gripper_index]
-        right_gripper_opening_command = (
-            prev_right_gripper_command - right_gripper_command
-        ) >= self._right_gripper_release_delta_rad
+        right_gripper_opening_command = self._gripper_specs[Side.RIGHT].opened_by(
+            prev_right_gripper_command, right_gripper_command, self._right_gripper_release_delta_m
+        )
 
         charger = self.scene["charger"]
         charger_z = charger.data.root_pos_w.torch[:, 2]
