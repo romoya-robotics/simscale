@@ -7,6 +7,7 @@ The robot-agnostic helpers (object/domain randomization, pose schedule) come fro
 :class:`~simscale.envs.manipulation_env_cfg.ManipulationEnvCfg`.
 """
 
+from copy import deepcopy
 from dataclasses import MISSING
 from typing import Optional, List
 
@@ -19,6 +20,7 @@ from isaaclab.assets import AssetBaseCfg
 from isaaclab.envs.mdp.recorders.recorders_cfg import ActionStateRecorderManagerCfg
 from isaaclab.managers import EventTermCfg, ActionTermCfg, ObservationGroupCfg, ObservationTermCfg, SceneEntityCfg
 from isaaclab.utils import configclass
+from isaaclab.utils.string import callable_to_string
 from isaaclab.managers import DatasetExportMode
 
 from simscale.configs import table_position
@@ -33,6 +35,10 @@ from simscale.utils.physics_events import set_rigid_body_friction
 
 _FINGER_BODY_NAMES = [finger["link"] for finger in ROBOT.fingers.values()]
 
+
+def _contact_tracking(spec) -> tuple[bool, int]:
+    track = bool(spec.grasp_detection.get("check_pad", True))
+    return track, 256 if track else 64
 
 
 @configclass
@@ -465,6 +471,53 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
             print(f"  - Lighting randomization: {hdris_path is not None}")
             print(f"  - Use unseen materials: {use_unseen_materials}")
 
+    @property
+    def _apply_robot_defaults(self) -> bool:
+        return False
+
+    @_apply_robot_defaults.setter
+    def _apply_robot_defaults(self, apply: bool) -> None:
+        if apply and hasattr(self, "_robot_spec"):
+            self.restore_robot_config(self._robot_spec)
+
+    def restore_robot_config(self, spec) -> None:
+        """Reconcile restored calibration with the task's existing scene, sensor filters and reset events."""
+        previous = getattr(self, "__robot_defaults__", ROBOT)
+        self.scene.restore_calibration(previous, spec)
+        old_topology = previous.contact_sensor_topology()
+        old_track, old_limit = _contact_tracking(previous)
+        track, limit = _contact_tracking(spec)
+        for arm, layout in spec.contact_sensor_topology().items():
+            old_paths = dict(old_topology[arm])
+            active = {name: sensor for name in old_paths if (sensor := getattr(self.scene, name, None)) is not None}
+            if not active:
+                continue
+            for name, path in layout:
+                prim_path = f"{{ENV_REGEX_NS}}/{path}"
+                if name in active:
+                    sensor = active[name]
+                    if sensor.prim_path == f"{{ENV_REGEX_NS}}/{old_paths[name]}":
+                        sensor.prim_path = prim_path
+                elif name in old_paths:
+                    raise ValueError(f"Missing contact sensor {name!r} on partially equipped arm {arm!r}")
+                else:
+                    sensor = self.__contact_defaults__[arm].replace(
+                        prim_path=prim_path, track_contact_points=track, max_contact_data_count_per_prim=limit,
+                        update_period=self.sim.dt * self.decimation,
+                    )
+                    setattr(self.scene, name, sensor)
+                    continue
+                if sensor.track_contact_points == old_track:
+                    sensor.track_contact_points = track
+                if sensor.max_contact_data_count_per_prim == old_limit:
+                    sensor.max_contact_data_count_per_prim = limit
+            for name in active.keys() - dict(layout).keys():
+                delattr(self.scene, name)
+        self.configure_finger_friction(spec, previous=previous)
+        if previous.controller_randomization != spec.controller_randomization:
+            self.configure_controller_randomization(spec, previous=previous)
+        self.__robot_defaults__ = deepcopy(spec)
+
     def configure_contact_sensors(self, detect_map: dict, robot_spec=None):
         """Add finger contact sensors for grasp detection, per arm.
 
@@ -510,18 +563,15 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
         # not the asset-root Xform: the root carries no collider, so filtering it gives zero force.
         # Track contact positions only for pad-location checks. Force-only grasp
         # detection reads the independently populated force matrix.
-        track_contact_points = bool(robot_spec.grasp_detection.get("check_pad", True))
-        #
-        # max_contact_data_count_per_prim is the per-(finger, filter, env) contact-point buffer.
-        # Point-tracking sensors reserve additional capacity for contacts across
-        # decomposed collision bodies. Force-only sensors use the smaller buffer.
-        max_contact_data_count_per_prim = 256 if track_contact_points else 64
+        track_contact_points, max_contact_data_count_per_prim = _contact_tracking(robot_spec)
         #
         contact_update_period = self.sim.dt * self.decimation
         contact_history_length = 1
         # Each arm's two finger sensors filter only that arm's objects, so a single-arm task
         # creates two sensors instead of four (and an arm filters just the objects it grasps).
         body_links = self._contact_body_links  # populated by configure_assets_instance_paths (--asset)
+        if not hasattr(self, "__contact_defaults__"):
+            self.__contact_defaults__ = {}
         for arm, objs in detect_map.items():
             contact_filter = []
             for name in objs:
@@ -543,6 +593,8 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
                     track_pose=False,
                     filter_prim_paths_expr=contact_filter,
                 ))
+            first_name, _ = topology[arm][0]
+            self.__contact_defaults__[arm] = getattr(self.scene, first_name).copy()
         print(
             f"[INFO] Contact sensors configured per arm: "
             + ", ".join(f"{arm}->{objs}" for arm, objs in detect_map.items())
@@ -657,10 +709,27 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
 
         print(f"[INFO] Joint randomization configured: +-{init_joint_pos_randomization} rad")
 
-    def configure_controller_randomization(self, robot_spec) -> None:
+    def configure_controller_randomization(self, robot_spec, *, previous=None) -> None:
         """Sample six arm-joint gains from nominal values on each episode reset."""
         ranges = robot_spec.controller_randomization
+        old = previous.controller_randomization if previous else None
         for side in ("left", "right"):
+            name = f"reset_{side}_arm_controller_gains"
+            current = getattr(self.events, name, None)
+            if old is not None:
+                gains = mdp.randomize_actuator_gains
+                if (current is None or current.mode != "reset" or current.func not in (gains, callable_to_string(gains))
+                        or current.params.get("operation") != "scale" or current.params.get("distribution") != "uniform"):
+                    continue
+                if ranges is not None:
+                    for field, key in (("stiffness_distribution_params", "kp_scale"),
+                                       ("damping_distribution_params", "kd_scale")):
+                        value = current.params.get(field)
+                        if value is not None and tuple(value) == old[key]:
+                            current.params[field] = ranges[key]
+                    continue
+            elif previous is not None and current is not None:
+                continue
             event = None
             if ranges is not None:
                 event = EventTermCfg(
@@ -674,9 +743,9 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
                         "distribution": "uniform",
                     },
                 )
-            setattr(self.events, f"reset_{side}_arm_controller_gains", event)
+            setattr(self.events, name, event)
 
-    def configure_finger_friction(self, robot_spec) -> None:
+    def configure_finger_friction(self, robot_spec, *, previous=None) -> None:
         """Apply the robot's finger friction to both arms at startup and reset."""
         event_names = (
             "startup_left_arm_finger_friction",
@@ -687,11 +756,16 @@ class YamBimanualEnvCfg(ManipulationEnvCfg):
 
         friction = robot_spec.finger_friction
         body_names = [finger["link"] for finger in robot_spec.fingers.values()]
+        old_names = [finger["link"] for finger in previous.fingers.values()] if previous else None
         for event_name in event_names:
             event_cfg = getattr(self.events, event_name)
-            event_cfg.params["body_names"] = body_names
-            event_cfg.params["static_friction"] = friction
-            event_cfg.params["dynamic_friction"] = friction
+            if event_cfg is None:
+                continue
+            if previous is None or event_cfg.params["body_names"] == old_names:
+                event_cfg.params["body_names"] = body_names
+            for field in ("static_friction", "dynamic_friction"):
+                if previous is None or event_cfg.params[field] == previous.finger_friction:
+                    event_cfg.params[field] = friction
 
     def configure_observation_modalities(self, observation_modalities: list[str], **kwargs):
         """Attach observation terms for the requested sensor modalities.

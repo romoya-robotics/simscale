@@ -20,13 +20,28 @@ gripper:
   # Arm-relative link used to anchor a fixed_joint grasp assist.
   attach_link: arm/link_6
 
+usd_dir: simscale/robot/yam/arm
+manipulators:
+  left_arm: &left_arm
+    side: left
+    articulation: left_arm
+    arm_joints: [joint1, joint2, joint3, joint4, joint5, joint6]
+    gripper: left
+    eef_body: link_6
+    attach_body: gripper.attach_link
+    fingers: [lf, rf]
+    home_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  right_arm: {<<: *left_arm, side: right, articulation: right_arm, gripper: right}
+
 # Arm base poses in the world frame (from workstation geometry).
 arms:
   left:
+    name: left_arm
     position: [0.2525, 0.305, 0.76]      # Y = 0.575 - 0.27
     quaternion: [1.0, 0.0, 0.0, 0.0]     # wxyz
     prim_root: LeftArm                   # scene prim under {ENV}/ (see yam_station arm prim_path)
   right:
+    name: right_arm
     position: [0.2525, -0.305, 0.76]     # Y = 0.305 - 0.61
     quaternion: [1.0, 0.0, 0.0, 0.0]     # wxyz
     prim_root: RightArm
@@ -51,13 +66,13 @@ cameras:
     intrinsics: {fx: 392.195617675781, fy: 391.722351074219, cx: 318.389434814453, cy: 237.876312255859}
     lerobot_key: top_rgb
   left_wrist:
-    prim_path: "{ENV_REGEX_NS}/LeftArm/arm/link_6/wrist_camera"
+    prim_path: {arm: left, path: arm/link_6/wrist_camera}
     position: [0.003, 0.07253, 0.073]
     quaternion_opengl: [0.00255, -0.00857, -0.974793, -0.222931]
     intrinsics: {fx: 392.051208, fy: 391.514282, cx: 323.246704, cy: 243.471893}
     lerobot_key: left_rgb
   right_wrist:
-    prim_path: "{ENV_REGEX_NS}/RightArm/arm/link_6/wrist_camera"
+    prim_path: {arm: right, path: arm/link_6/wrist_camera}
     position: [0.0035, 0.073, 0.073]
     quaternion_opengl: [0.00056, 0.00013, -0.97483, -0.22294]
     intrinsics: {fx: 390.108795, fy: 389.668854, cx: 324.478882, cy: 242.117706}

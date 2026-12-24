@@ -53,18 +53,19 @@ class Finger:
             scene (InteractiveScene): The live scene (holds the contact sensors and arms).
             spec (RobotSpec): The robot's hardware spec (finger geometry, sensor naming).
             arm_name (str): Runtime arm name (``"left_arm"``/``"right_arm"``).
-            finger_key (str): Finger key (``"lf"``/``"rf"``) into ``spec.fingers``.
+            finger_key (str): Key of a finger on this arm.
         """
-        finger_spec = spec.fingers[finger_key]
+        arm = spec.manipulator_named(arm_name)
+        finger = {f.key: f for f in arm.fingers}[finger_key]
         self.scene = scene
         self.arm_name = arm_name
         self.finger_key = finger_key
-        self.link = finger_spec["link"]
+        self.link = finger.link
         self.sensor_name = spec.contact_sensor_name(arm_name, finger_key)
         # Keypoints in the local finger-link frame: [tip, base1, base2]. The tip and the
         # base-corner midpoint define the finger's long axis, along which a contact's
         # fractional position is measured (0.0 at tip, 1.0 at base).
-        self._keypoints = torch.tensor(finger_spec["keypoints"], dtype=torch.float32)
+        self._keypoints = torch.tensor(finger.keypoints_m, dtype=torch.float32)
         try:
             self._sensor = scene[self.sensor_name]
         except KeyError:
@@ -360,11 +361,9 @@ class Gripper(EndEffector):
         self.arm_name = arm_name
         self.default_target = default_target
         self._cfg = grasp_cfg
-        self.fingers = [Finger(scene, spec, arm_name, fkey) for fkey in spec.fingers]
-        # Grasp-assist geometry (robot facts from the spec): the link a grasped object welds
-        # to (wrist), and the finger link names. Consumed by simscale/utils/grasp.py so the
-        # assist stays robot/gripper-agnostic.
-        self.attach_link_name = spec.attach_link_name
+        arm = spec.manipulator_named(arm_name)
+        self.fingers = [Finger(scene, spec, arm_name, f.key) for f in arm.fingers]
+        self.attach_link_name = arm.attach_body
 
         equipped = [f for f in self.fingers if f.has_contact_sensor]
         assert len(equipped) in (0, len(self.fingers)), (

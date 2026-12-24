@@ -32,10 +32,8 @@ from simscale.utils.physics_events import (
 class GraspRayVisualizer:
     """Teleop-only on-screen grasp hint: a translucent green/red beam between the fingertips.
 
-    Per gripper, casts a sparse set of inter-finger rays (every left-finger keypoint to every
-    right-finger keypoint) and draws one fingertip-to-fingertip beam, green if ANY ray hits a
-    target object, else red. Sparse rays -> approximate hint, not a guarantee. Visual only (no
-    collider; no effect on physics, actions, or recording). CPU-only PhysX raycast (teleop is CPU).
+    On two-finger arms, the beam is green if any ray between keypoints hits a target. Otherwise it is red.
+    The CPU raycasts leave physics, actions and recording unchanged.
     """
 
     _GRASPABLE_MARKER_IDX, _NON_GRASPABLE_MARKER_IDX = 0, 1   # marker prototype order: green (graspable), red (none)
@@ -55,22 +53,14 @@ class GraspRayVisualizer:
         self.target_objects = [str(n) for n in (target_objects or [])]
         robot_spec = getattr(getattr(env, "cfg", None), "_robot_spec", ROBOT)
 
-        # Arm -> two (finger link, finger key) pairs, using the task-selected
-        # gripper rather than the process-wide default.
         self._arm_fingers = {
-            arm: tuple(
-                (finger["link"], finger_key)
-                for finger_key, finger in robot_spec.fingers.items()
-            )
-            for arm in robot_spec.arm_names
+            arm.name: tuple((f.link, f.key) for f in arm.fingers)
+            for arm in robot_spec.manipulators if len(arm.fingers) == 2
         }
 
-        # Per-finger local keypoints [tip, base1, base2], keyed by finger key (lf/rf).
         self._kp = {
-            finger_key: torch.tensor(
-                finger["keypoints"], dtype=torch.float32, device=self.device
-            )
-            for finger_key, finger in robot_spec.fingers.items()
+            finger.key: torch.tensor(finger.keypoints_m, dtype=torch.float32, device=self.device)
+            for finger in {f for arm in robot_spec.manipulators for f in arm.fingers}
         }
         self._z_axis = torch.tensor([0.0, 0.0, 1.0], device=self.device)
         self._ray_pairs = [(i, j) for i in range(3) for j in range(3)]   # (0,0) = tip-to-tip
@@ -108,17 +98,6 @@ class GraspRayVisualizer:
         return self._markers is not None
 
     def _finger_keypoints_world(self, arm, body_name, finger_key, env_id) -> torch.Tensor:
-        """Compute one finger's keypoints in the world frame.
-
-        Args:
-            arm (Articulation): Arm articulation holding the finger body.
-            body_name (str): Finger link name ("left_finger" / "right_finger").
-            finger_key (str): Finger key ("lf"/"rf"), selecting the keypoint set.
-            env_id (int): Environment index.
-
-        Returns:
-            torch.Tensor: Keypoints [tip, base1, base2] in the world frame, shape (3, 3).
-        """
         idx = arm.data.body_names.index(body_name)
         pose = arm.data.body_link_pose_w.torch[env_id, idx, :]   # [pos(3), quat xyzw(4)]
         kp = self._kp[finger_key]

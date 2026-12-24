@@ -263,6 +263,7 @@ def make_task_env(cfg_class: type[YamBimanualEnvCfg], env_class: type['YamBimanu
 
     robot_spec = get_robot(ROBOT.name, overrides=cfg_yaml.get("robot"))
     cfg._robot_spec = robot_spec
+    cfg.__robot_defaults__ = deepcopy(robot_spec)
     print(f"[INFO] Creating {env_name} in {mode} mode with {robot_spec.name} ({robot_spec.gripper_model} gripper)")
 
     # Per-arm grasp-detection targets come from the task YAML grasp_detect block
@@ -502,6 +503,8 @@ class YamBimanualEnv(ManipulationEnv):
                 for optional features (enable_gripper_grasp_clamp, etc.).
         """
         robot_spec = deepcopy(getattr(cfg, "_robot_spec", ROBOT))
+        if hasattr(cfg, "_robot_spec"):
+            cfg.restore_robot_config(robot_spec)
         self._gripper_specs = robot_spec.grippers_by_side()
         previous_m = gripper_defaults_m(getattr(cfg, "_gripper_defaults_m", YAM_LEGACY_OPENINGS_M))
         defaults_m = []
