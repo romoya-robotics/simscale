@@ -96,15 +96,16 @@ class ComparisonTest(unittest.TestCase):
         row_dtype = h5py.vlen_dtype(np.dtype("f8"))
 
         def read(last_row=(2.0, 0.0), record=(7, (1.0, 2.0)), label="joint position",
-                 empty_dtype=row_dtype, unit_dtype=h5py.string_dtype(), shape=(0,), padding=0):
+                 empty_dtype=row_dtype, unit_dtype=h5py.string_dtype(), shape=(0,), padding=0, row_padding=0):
             path.resolve().relative_to(root)
             with h5py.File(path, "w") as file:
                 rows = file.create_dataset("rows", (3,), dtype=row_dtype)
                 rows[1] = [1.0]
                 rows[2] = last_row
-                step, values = record
-                file["records"] = np.array([(step, np.array(values))], dtype=[("id", "i4"), ("values", row_dtype)])
-                file["padded"] = np.frombuffer(bytes([0, padding, 0, 0]), dtype=np.dtype("i1,i2", align=True))
+                file["records"] = np.array([(record[0], np.array(record[1]))], dtype=[("id", "i4"), ("values", row_dtype)])
+                aligned = np.dtype("i1,i2", align=True)
+                file["padded"] = np.frombuffer(bytes([0, padding, 0, 0]), aligned)
+                file.create_dataset("aligned", (1,), dtype=h5py.vlen_dtype(aligned))[0] = np.frombuffer(bytes([0, row_padding, 0, 0]), aligned)
                 file.create_dataset("labels", data=[label], dtype=h5py.string_dtype())
                 file.create_dataset("empty", shape, dtype=empty_dtype)
                 file.create_dataset("unit", data="rad", dtype=unit_dtype)
@@ -116,12 +117,10 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(check_common.compare_arrays(path.name, read(), check_common.read_arrays(path)), [])
         self.assertEqual(len(check_common.compare_arrays(path.name, read(), read(shape=None))), 1)
         idle, run = (h5py.enum_dtype({"IDLE": i, "RUN": 1 - i}, basetype="i4") for i in (0, 1))
-        cases = [("rows", {}, {"last_row": (2.0, -0.0)}),
-                 ("rows", {}, {"last_row": (2.0, 3.0)}),
-                 ("rows", {}, {"last_row": (2.0,)}),
-                 ("records", {}, {"record": (8, (1.0, 2.0))}),
-                 ("records", {}, {"record": (7, (1.0, 3.0))}),
+        cases = [*(("rows", {}, {"last_row": row}) for row in ((2.0, -0.0), (2.0, 3.0), (2.0,))),
+                 *(("records", {}, {"record": record}) for record in ((8, (1.0, 2.0)), (7, (1.0, 3.0)))),
                  ("padded", {}, {"padding": 1}),
+                 ("aligned[0][0]", {}, {"row_padding": 1}),
                  ("labels", {}, {"label": "joint velocity"}),
                  ("unit", {}, {"unit_dtype": h5py.string_dtype("ascii")}),
                  ("empty", {}, {"empty_dtype": h5py.vlen_dtype(np.dtype("f4"))}),
