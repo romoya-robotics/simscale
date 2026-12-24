@@ -17,6 +17,9 @@ import numpy as np
 
 from test_script_cli import PRODUCTION, ROOT, offline
 
+if __name__ == "__main__":
+    import check_common
+
 NAMES = ("first.npz", "new.npz", "second.npz", "another.npz", "last.npz")
 ORIGINALS = NAMES[::2]
 WORKER = """
@@ -78,9 +81,6 @@ def probe():
     folder = Path(os.environ["TMPDIR"]).resolve()
     if folder.parent != ROOT or Path.cwd() != folder / "current":
         raise ValueError(f"Unexpected test checkout: {Path.cwd()}")
-    sys.path.insert(0, str(Path.cwd() / "scripts/checks"))
-    import check_common
-
     scenario = Scenario[sys.argv[1]]
     parser = argparse.ArgumentParser()
     check_common.add_check_args(parser)
@@ -218,7 +218,7 @@ class GoldenRollbackTest(unittest.TestCase):
             safe(self.golden / NAMES[-1]).chmod(0o444)
         before, original_modes, expected = files(self.golden), modes(self.golden), files(outputs)
         result = subprocess.run([sys.executable, __file__, scenario.name, "--write-golden"],
-                                cwd=safe(repo), env=env, text=True, capture_output=True)
+                                cwd=safe(repo), env=dict(env, PYTHONPATH="scripts/checks"), text=True, capture_output=True)
         self.assertIn("worker scripts/checks/check_common.py", result.stdout, result.stderr)
         self.assertIn("unlocked", result.stdout, result.stderr)
         success = scenario in (Scenario.PUBLISH, Scenario.REVERT)
