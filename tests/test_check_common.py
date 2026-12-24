@@ -46,6 +46,14 @@ class ComparisonTest(unittest.TestCase):
         arrays = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": np.int64(4)}
         self.assertEqual(check_common.compare_arrays("file", arrays, {k: v.copy() for k, v in arrays.items()}), [])
 
+    def test_object_arrays_are_never_compared_by_address(self):
+        rows = np.empty(2, dtype=h5py.vlen_dtype(np.dtype("f8")))
+        rows[0], rows[1] = np.array([1.0]), np.array([2.0, 3.0])
+        found = check_common.compare_arrays("file", {"a": rows}, {"a": np.zeros(2)})
+        self.assertIn("object(2,) != float64(2,)", found[0].message)
+        with self.assertRaisesRegex(check_common.CheckFailed, "file:a"):
+            check_common.compare_arrays("file", {"a": rows}, {"a": rows.copy()})
+
     def test_each_array_difference_is_reported(self):
         values = np.arange(6, dtype=np.float32).reshape(2, 3)
         one_ulp, negative_zero = values.copy(), values.copy()

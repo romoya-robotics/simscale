@@ -2,6 +2,7 @@ import argparse
 import enum
 import fcntl
 import json
+import math
 import os
 import shutil
 import site
@@ -14,6 +15,7 @@ from collections.abc import Callable, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
 from functools import partial
+from io import BytesIO
 from pathlib import Path
 from tokenize import TokenError
 from zipfile import BadZipFile
@@ -21,6 +23,7 @@ from zlib import error as ZlibError
 
 import h5py
 import numpy as np
+from numpy.lib._format_impl import _read_array_header
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden"
@@ -197,28 +200,39 @@ def require_finite(values: np.ndarray, location: str) -> None:
 
 def read_arrays(path: Path) -> dict[str, np.ndarray]:
     if path.suffix == ".npz":
+        contents, rewritten = path.read_bytes(), BytesIO()
         arrays = {}
         try:
-            data = np.load(path, allow_pickle=False)
-            if not isinstance(data, np.lib.npyio.NpzFile):
-                raise ValueError("found a single array")
-            with data:
+            with np.lib.npyio.NpzFile(BytesIO(contents), allow_pickle=False) as data:
                 members = data.zip.infolist()
-                start = min((member.header_offset for member in members), default=data.zip.start_dir)
-                # A ZIP file ends with a 22-byte record and its comment. The record ends with the comment length.
-                data.zip.fp.seek(-22 - len(data.zip.comment), os.SEEK_END)
-                end = data.zip.fp.read(22)
-                if start != 0 or (end[:4], end[20:]) != (b"PK\5\6", len(data.zip.comment).to_bytes(2, "little")):
-                    raise ValueError("found data outside the archive")
                 for member in members:
                     key = member.filename.removesuffix(".npy")
                     if key in arrays:
                         raise ValueError(f"duplicate array {key!r}")
                     with data.zip.open(member) as stream:
-                        arrays[key] = np.lib.format.read_array(stream, allow_pickle=False)
+                        # NumPy has no public header reader for NPY 3.0. Its array reader skips record padding.
+                        shape, fortran, dtype = _read_array_header(stream, np.lib.format.read_magic(stream))
+                        if dtype.hasobject:
+                            raise ValueError(f"{member.filename} contains object references")
+                        if any(length < 0 for length in shape):
+                            raise ValueError(f"{member.filename} has invalid shape {shape}")
+                        size = math.prod(shape) * dtype.itemsize
+                        if size > member.file_size - stream.tell():
+                            raise ValueError(f"{member.filename} contains an incomplete array")
+                        raw = np.empty(size, dtype=np.uint8)
+                        chunk_size = 1 << 20
+                        for start in range(0, size, chunk_size):
+                            chunk = raw[start:start + chunk_size]
+                            if stream.readinto(chunk) != chunk.size:
+                                raise ValueError(f"{member.filename} contains an incomplete array")
+                        arrays[key] = np.ndarray(shape, dtype, raw, order="F" if fortran else "C")
                         if stream.read(1):
                             raise ValueError(f"{member.filename} contains data after the array")
-        except (EOFError, ValueError, TokenError, BadZipFile, ZlibError) as error:
+                save = np.savez_compressed if any(member.compress_type for member in members) else np.savez
+            save(rewritten, **arrays)
+            if rewritten.getvalue() != contents:
+                raise ValueError("NumPy writes these arrays as different bytes")
+        except (EOFError, OSError, RuntimeError, TypeError, ValueError, TokenError, BadZipFile, ZlibError) as error:
             raise CheckFailed(f"{path}: expected an NPZ archive: {error}") from error
     else:
         with h5py.File(path, "r") as file:
@@ -252,9 +266,12 @@ def compare_arrays(name: str, a: dict[str, np.ndarray], b: dict[str, np.ndarray]
         x, y = np.asarray(a[key]), np.asarray(b[key])
         if x.shape != y.shape or x.dtype != y.dtype:
             found.append(Difference(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}"))
-        elif x.tobytes() != y.tobytes():
-            x_bytes, y_bytes = (np.frombuffer(v.tobytes(), np.uint8).reshape(v.size, -1) for v in (x, y))
-            changed = (x_bytes != y_bytes).any(axis=1)
+            continue
+        if x.dtype.hasobject:
+            raise CheckFailed(f"{name}:{key}: cannot compare records containing object references")
+        # NumPy ignores padding when it compares records, so view each value as plain bytes.
+        raw = f"V{x.itemsize}"
+        if (changed := x.view(raw) != y.view(raw)).any():
             index = np.unravel_index(changed.argmax(), x.shape)
             message = f"{name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"
             found.append(Difference(message, np.count_nonzero(changed)))
