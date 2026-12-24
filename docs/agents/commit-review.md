@@ -1,7 +1,5 @@
 # Commit review
 
-Before each commit, Claude Code and Codex each review the staged changes.
-
 ## When to review
 
 - Before each commit, have Claude Code and Codex each review the staged changes.
@@ -21,24 +19,28 @@ Before each commit, Claude Code and Codex each review the staged changes.
   - the goal to report each finding with its file and line, the failure, and the evidence
   - the check that shows when the goal is met. The report gives each finding in that form, or says that there are none.
 - Put no finding or conclusion of your own in the brief.
-- When a reviewer exits with an error, or its report fails the check of its brief, do not commit. Tell the human the command, its output, and each finding of the other reviewer. Run no reviewer again until the human asks for it.
 - When a reviewer runs for more than 30 minutes, stop it. Treat it as a reviewer that exits with an error.
+- If either reviewer exits with an error or its report fails the brief's check, do not commit. Tell the human the command, its output, and each finding of the other reviewer. Until the human requests a retry, run neither reviewer again.
 
 ## Findings
 
 - A finding of this review is not a mistake. This is an exception to "When you are wrong" in `AGENTS.md`.
 - When a staged file is a rules file or a gate document, do not fix a finding on it now. Give it to the next panel review of that file.
 - Have the panel verify it as one of its own findings.
-- Handle each other finding as "Rounds" says.
+- Tell the human about each proved bug that the staged changes neither cause nor worsen.
+- Handle each finding that does not go to the panel as "Rounds" says.
 - When you open a PR or push to it, post one PR comment for its new commits. For each commit, give its hash and each finding of each reviewer. Give your action for each finding. When a reviewer found nothing, say so.
 
 ## Rounds
 
-In a round, both reviewers review the same staged changes, and both reports pass the check of their brief. A review has at most three rounds.
+A review has at most three rounds. In each round, both reviewers review the same staged changes.
+
+A round counts only if both reviewers exit successfully and both reports pass the brief's check. For each round that counts, follow these steps.
 
 1. Accept each finding whose evidence proves that the staged changes break the commit's intent, a task criterion, or a rule. Accept no other finding.
-2. After round 1 or 2, fix each accepted finding whose fix fits the PR's scope and size limit. After the last of these fixes, start the next round.
-3. The review ends after round 3, or after a round that led to no fix.
-4. When the review ends with each accepted finding fixed, commit exactly the staged changes that the last round reviewed.
-5. When it ends with accepted findings that are not fixed, tell the human each one. Ask whether to commit the staged changes as they are or to fix them. Until the human answers, do not commit. When the human asks for a fix, make it. Then start a new review at round 1.
-6. Until the human asks for it, fix no finding except as step 2 says. Until then, start no work item or chore for a finding. This is an exception to "Pull requests" in `docs/agents/workflow.md`.
+2. An accepted finding stays open until you fix it or the human chooses to leave it unfixed. While the finding and its evidence remain unchanged, honor that choice across reviews of this commit.
+3. After round 1 or 2, fix each open finding whose fix fits the PR's scope and size limit. If you made fixes, start the next round after the last fix. Otherwise, go to step 4.
+4. After round 3 or a round with no fixes, end the review. If findings remain open, tell the human about each one. Identify any fixes outside the PR's scope or size limit. Ask which to fix in this PR and which to leave unfixed. Until the human decides each open finding, do not commit or make further fixes.
+5. If no findings remain open, commit exactly the staged changes from the last round. Otherwise, make only the fixes the human requested for this PR. After the last requested fix, start a new review at round 1.
+
+Except in step 3, fix only findings the human asks you to fix. Without a request for a work item or chore for a specific finding, start neither for that finding. This is an exception to "Pull requests" in `docs/agents/workflow.md`.
