@@ -259,9 +259,10 @@ def same_dtype(a: np.dtype, b: np.dtype) -> bool:
 
 
 def compare_arrays(name: str, a: Mapping[str, ArrayValue], b: Mapping[str, ArrayValue]) -> list[Difference]:
+    hdf5_dataset = not name.endswith(".npz")
     found = [Difference(f"{name}: key {key} is in only one file") for key in sorted(a.keys() ^ b.keys())]
 
-    def compare(key: str, x: np.ndarray | h5py.Empty, y: np.ndarray | h5py.Empty, *, hdf5_dataset: bool = False) -> None:
+    def compare(key: str, x: np.ndarray | h5py.Empty, y: np.ndarray | h5py.Empty) -> None:
         changed = None
         if x.shape != y.shape or x.dtype != y.dtype:
             found.append(Difference(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}"))
@@ -289,7 +290,7 @@ def compare_arrays(name: str, a: Mapping[str, ArrayValue], b: Mapping[str, Array
 
     for key in sorted(a.keys() & b.keys()):
         x, y = (v if isinstance(v, h5py.Empty) else np.asarray(v) for v in (a[key], b[key]))
-        compare(key, x, y, hdf5_dataset=not name.endswith(".npz"))
+        compare(key, x, y)
     return found
 
 
