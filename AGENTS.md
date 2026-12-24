@@ -1,6 +1,8 @@
 # Rules for agents in this repo
 
-Each agent in this repo follows these rules. A brief that says to follow only the brief exempts the agent from all rules except the code review row below.
+Each agent in this repo follows these rules. If your brief says to follow only the brief, the code review row below still applies. The other rules do not apply in that case.
+
+Code reviews include reviews of tests, configuration, and assets. A skill scenario tests a skill and does not count as a code review. Never assign a review of this repo to a scenario run.
 
 The human is the person that you work for. The main session is the agent that the human talks to. A subagent is an agent that another agent starts. Its brief is the prompt that starts it.
 

@@ -15,3 +15,4 @@
 - Tell the reviewer to stop the review and report any failure to read it.
 - Require the reviewer to include the file's git blob id in the report.
 - Accept a report only if its blob id matches this file at that commit.
+- If the report lacks the correct id, reject it and report the problem.

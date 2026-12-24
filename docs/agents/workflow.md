@@ -45,7 +45,7 @@ The rules are `AGENTS.md` and `docs/agents/`. Their text can differ between `ori
   - a dependency update
   - a change to lint or CI configuration
   - a change to a document that is not a gate document
-- Each change that is not a chore belongs to a task. A PR that was opened before a rule merged need not follow that rule. A later PR fixes each break of it. This is an exception to each rule of `AGENTS.md` and `docs/agents/`. When the human calls a change a task, it is a task, even when it fits the chore definition.
+- Each change that is not a chore belongs to a task. A PR that was opened before a rule merged need not follow that rule. A later PR fixes each break of it. This is an exception to each rule of `AGENTS.md` and `docs/agents/`. The exception does not cover `docs/agents/review.md` or any rule that requires its use or verification. When the human calls a change a task, it is a task, even when it fits the chore definition.
 
 ## Task lifecycle
 
