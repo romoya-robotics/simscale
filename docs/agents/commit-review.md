@@ -22,22 +22,23 @@ Before each commit, Claude Code and Codex each review the staged changes.
   - the check that shows when the goal is met. The report gives each finding in that form, or says that there are none.
 - Put no finding or conclusion of your own in the brief.
 - When a reviewer exits with an error, or its report fails the check of its brief, do not commit. Tell the human the command and its output.
+- When a reviewer runs for more than 30 minutes, stop it. Treat it as a reviewer that exits with an error.
 
 ## Findings
 
 - A finding of this review is not a mistake. This is an exception to "When you are wrong" in `AGENTS.md`.
-- When a finding is on a rules file or a gate document in the staged changes, do not fix it now. Give it to the next panel review of that file.
+- When a finding is on a staged rules file or gate document, do not fix it now. Give it to the next panel review of that file.
 - Have the panel verify it as one of its own findings.
 - Handle each other finding as "Rounds" says.
-- When you open a PR or push to it, post one PR comment for its new commits. For each commit, give its hash and each finding of each reviewer. Give your action for each finding, and mark each open finding. When a reviewer found nothing, say so.
+- When you open a PR or push to it, post one PR comment for its new commits. For each commit, give its hash and each finding of each reviewer. Give your action for each finding. When a reviewer found nothing, say so.
 
 ## Rounds
 
 A round is one review of the same staged changes by both reviewers. Each commit gets at most three rounds.
 
-1. Accept a finding only when its evidence proves that the staged changes break the intent of the commit, a task criterion, or a rule.
-2. After round 1 or 2, fix each accepted finding whose fix fits the scope and the size limit of the PR. When you fixed one, start the next round.
-3. Otherwise, the review ends. Commit exactly the staged changes that the last round reviewed.
-4. A finding is open when its evidence proves a fault that you did not fix, in or outside the staged changes.
-5. Until the human asks for it, start no fix, work item, or chore for an open finding. This is an exception to "Pull requests" in `docs/agents/workflow.md`.
-6. Until the human decides on each accepted finding that is open, do not say that the PR is ready.
+1. Accept each finding whose evidence proves that the staged changes break the commit's intent, a task criterion, or a rule. Accept no other finding.
+2. After round 1 or 2, fix each accepted finding whose fix fits the PR's scope and size limit. After the last of these fixes, start the next round.
+3. The review ends after round 3, or after a round that led to no fix.
+4. When the review ends with each accepted finding fixed, commit exactly the staged changes that the last round reviewed.
+5. When it ends with an accepted finding that is not fixed, do not commit. Tell the human each such finding. Ask whether to commit or to fix it. When the human asks for a fix, make it and start again at round 1.
+6. Until the human asks for it, start no fix, work item, or chore for a fault outside the staged changes. This is an exception to "Pull requests" in `docs/agents/workflow.md`.
