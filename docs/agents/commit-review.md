@@ -21,7 +21,7 @@ Before each commit, Claude Code and Codex each review the staged changes.
   - `AGENTS.md` and `docs/agents/` as the rules to check
   - the goal to report each finding with its file and line, the failure, and the evidence
   - the check that shows when the goal is met. The report gives each finding in that form, or says that there are none.
-  - for a code review, a check that the report gives the blob id of `docs/agents/review.md` at the rules commit
+  - for a code review, all checks in "Check each report" in `docs/agents/review.md`
 - Put no finding or conclusion of your own in the brief.
 - When a reviewer exits with an error or its report fails any check in its brief, do not commit. Tell the human the command and its output.
 

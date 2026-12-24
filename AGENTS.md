@@ -1,8 +1,6 @@
 # Rules for agents in this repo
 
-Each agent in this repo follows these rules. If your brief says to follow only the brief, the code review row below still applies. The other rules do not apply in that case.
-
-Code reviews include reviews of tests, configuration, and assets. A skill scenario tests a skill and does not count as a code review. Never assign a review of this repo to a scenario run.
+Each agent in this repo follows these rules. If your brief says to follow only the brief, follow that brief and the code review row below.
 
 The human is the person that you work for. The main session is the agent that the human talks to. A subagent is an agent that another agent starts. Its brief is the prompt that starts it.
 
@@ -31,7 +29,7 @@ The answer is the result, the decision, or the failure that the reader needs. Ja
 | --- | --- |
 | Begin a session with the human, or start a subagent | `docs/agents/workflow.md`, section "Sessions and subagents" |
 | Plan, build, test, review, or write anything for any change, or open its PR | `docs/agents/workflow.md` and `docs/agents/pstack.md` |
-| Review code or request a code review, including repeat reviews | Read and follow `docs/agents/review.md` in full before you start. If you cannot read it, stop the review and report why. |
+| Perform or request a code review, including reviews of tests, configuration, or assets | Before each review, including repeats, read and follow `docs/agents/review.md` in full. If you cannot read it, stop the review and report why. Skill scenarios do not count as reviews. Never assign a review of this repo to a scenario run. |
 | Commit a change | `docs/agents/commit-review.md` |
 | Write or test Python code, or a script that edits documents | `docs/agents/python.md` |
 | Use Isaac Sim, or change its install, type checks, code that imports it or Isaac Lab, an asset that it loads, or that asset's build or check | `docs/agents/isaac-sim.md` |
