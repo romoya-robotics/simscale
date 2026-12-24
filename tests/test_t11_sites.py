@@ -102,6 +102,11 @@ class SiteTest(unittest.TestCase):
             Site(path, 5, 16, "6", Reason.WIDTH),
         ))
 
+    def test_nested_addition_before_its_parent(self):
+        source = '(label := prefix + "joint") + i'
+        nodes = (node for node in reversed(tuple(ast.walk(ast.parse(source)))) if not isinstance(node, ast.NamedExpr))
+        self.assertEqual(sites(SCRIPT, source, nodes, tracked=()), (Site(SCRIPT, 1, 19, '"joint"', Reason.BUILT),))
+
     def test_deep_addition(self):
         path = "scripts/test.py"
         source = "x+" * 1100 + "x"

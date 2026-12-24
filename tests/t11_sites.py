@@ -1,11 +1,11 @@
 import ast
 import re
 import tokenize
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from io import StringIO
-from itertools import pairwise
+from itertools import chain, pairwise
 
 YAM_NAME = re.compile(
     r"(?:joint[1-6]|rootJoint_arm|link_[1-6]|camera_(?:mount|frame|d405)|"
@@ -84,30 +84,42 @@ def _pattern_sites(path: str, source: str, values: set[tuple[int, int]]) -> Iter
             keyword = None
 
 
+def _children(node: ast.expr) -> Sequence[ast.expr]:
+    if isinstance(node, ast.JoinedStr):
+        return node.values
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return node.left, node.right
+    if isinstance(node, (ast.FormattedValue, ast.NamedExpr)):
+        return (node.value,)
+    return ()
+
+
 def _parts(root: ast.expr) -> Iterator[ast.expr]:
     pending = [root]
     while pending:
         node = pending.pop()
         yield node
-        if isinstance(node, ast.JoinedStr):
-            pending.extend(reversed(node.values))
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            pending.extend((node.right, node.left))
-        elif isinstance(node, (ast.FormattedValue, ast.NamedExpr)):
-            pending.append(node.value)
+        pending.extend(reversed(_children(node)))
 
 
 def _built_names(path: str, nodes: Iterable[ast.AST]) -> Iterator[ast.Constant]:
     if path == "simscale/robot/manipulator.py":
         return
-    for node in nodes:
-        if isinstance(node, (ast.JoinedStr, ast.BinOp)):
-            for part, following in pairwise((*_parts(node), None)):
-                if isinstance(part, ast.Constant) and isinstance(part.value, str):
-                    arm = part.value.startswith("_arm") and _boundary(part.value[4:5])
-                    dynamic = following is not None and not isinstance(following, ast.Constant)
-                    if arm or (dynamic and part.value.endswith(("joint", "link_"))):
-                        yield part
+    roots = {node for node in nodes if isinstance(node, (ast.JoinedStr, ast.BinOp))}
+    pending = list(roots)
+    while pending:
+        for child in _children(pending.pop()):
+            if child in roots:
+                roots.remove(child)
+            else:
+                pending.append(child)
+    for root in roots:
+        for part, following in pairwise(chain(_parts(root), (None,))):
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                arm = part.value.startswith("_arm") and _boundary(part.value[4:5])
+                dynamic = following is not None and not isinstance(following, ast.Constant)
+                if arm or (dynamic and part.value.endswith(("joint", "link_"))):
+                    yield part
 
 
 def _number(node: ast.expr) -> bool:
