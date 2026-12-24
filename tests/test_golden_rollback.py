@@ -113,7 +113,9 @@ def probe():
         if target.name in published:
             if scenario is Scenario.FAIL_ROLLBACK:
                 raise PermissionError("injected rollback failure")
-            return replace(src, dst)
+            replace(src, dst)
+            print("rolled back", target.name)
+            return
         if target.name == NAMES[-1] and scenario in FAILED_REPLACEMENTS:
             raise PermissionError("injected replacement failure")
         if scenario is Scenario.REVERT and len(published) == 1:
@@ -129,9 +131,12 @@ def probe():
             source.write_bytes(original_source + b"\n")
 
     def remove_file(path, *args, **kwargs):
-        if checked_path(path) == golden / NAMES[1] and scenario is Scenario.FAIL_REMOVAL:
+        target = checked_path(path)
+        if target == golden / NAMES[1] and scenario is Scenario.FAIL_REMOVAL:
             raise PermissionError(errno.EACCES, "injected removal failure", str(path))
         unlink(path, *args, **kwargs)
+        if target.parent == golden:
+            print("rolled back", target.name)
 
     def remove_tree(path, *args, **kwargs):
         if kwargs.get("dir_fd") is not None:
@@ -207,6 +212,10 @@ class GoldenRollbackTest(unittest.TestCase):
         elif scenario in FAILED_REPLACEMENTS:
             expected = NAMES[:-1]
         self.assertEqual(replaced, list(expected), result.stderr)
+        if scenario in (Scenario.EDIT, Scenario.FAIL_REPLACEMENT):
+            rolled_back = [line.removeprefix("rolled back ") for line in result.stdout.splitlines()
+                           if line.startswith("rolled back ")]
+            self.assertEqual(rolled_back, replaced[::-1], result.stderr)
         if scenario in (Scenario.FAIL_ROLLBACK, Scenario.FAIL_REMOVAL, Scenario.FAIL_CLEANUP):
             self.assertIn("refused False", result.stdout)
             self.assertIn("refused True", result.stdout)
