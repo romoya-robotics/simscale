@@ -17,6 +17,7 @@ Before each commit, Claude Code and Codex each review the staged changes.
 - Give both reviewers the same brief. Also put these parts in the brief:
   - the intent of the commit
   - an instruction to read the staged changes from git
+  - when the changes include code, the instructions for reviewers in `docs/agents/review.md`
   - `AGENTS.md` and `docs/agents/` as the rules to check
   - the goal to report each finding with its file and line, the failure, and the evidence
   - the check that shows when the goal is met. The report gives each finding in that form, or says that there are none.
