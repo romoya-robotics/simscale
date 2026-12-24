@@ -1,24 +1,33 @@
 import ast
 import re
 import tokenize
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from io import StringIO
-from itertools import pairwise
+from itertools import chain, pairwise
 
 YAM_NAME = re.compile(
     r"(?:joint[1-6]|rootJoint_arm|link_[1-6]|camera_(?:mount|frame|d405)|"
     r"(?:left|right)_(?:arm|finger)|LeftArm|RightArm|joint\[1-6\])"
 )
 ARM_ATTRIBUTES = frozenset({"left_arm", "right_arm"})
+WIDTHS = frozenset((6, 7, 12, 13, 14))
+NOT_WIDTHS = (
+    ("simscale/envs/mimic/yam_mimic_env.py", "PHYSX_BASE_DOF"),
+    ("simscale/sysid/numerics.py", "DAMPING_RETRIES"),
+)
+
+
+def _boundary(character: str) -> bool:
+    return not (character.isalpha() or character.isdigit())
 
 
 def _has_name(text: str) -> bool:
     for match in YAM_NAME.finditer(text):
         before = text[match.start() - 1] if match.start() else ""
         after = text[match.end():match.end() + 1]
-        if not (before.isalpha() or before.isdigit() or after.isalpha() or after.isdigit()):
+        if _boundary(before) and _boundary(after):
             return True
     return False
 
@@ -26,6 +35,9 @@ def _has_name(text: str) -> bool:
 class Reason(StrEnum):
     NAME = "literal YAM name"
     ATTRIBUTE = "fixed arm attribute"
+    BUILT = "built YAM name"
+    WIDTH = "fixed robot width"
+    LITERAL = "numeric display"
 
 
 @dataclass(frozen=True)
@@ -72,12 +84,84 @@ def _pattern_sites(path: str, source: str, values: set[tuple[int, int]]) -> Iter
             keyword = None
 
 
+def _children(node: ast.expr) -> Sequence[ast.expr]:
+    if isinstance(node, ast.JoinedStr):
+        return node.values
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return node.left, node.right
+    if isinstance(node, (ast.FormattedValue, ast.NamedExpr)):
+        return (node.value,)
+    return ()
+
+
+def _parts(root: ast.expr) -> Iterator[ast.expr]:
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(reversed(_children(node)))
+
+
+def _built_names(path: str, nodes: Iterable[ast.AST]) -> Iterator[ast.Constant]:
+    if path == "simscale/robot/manipulator.py":
+        return
+    roots = {node for node in nodes if isinstance(node, (ast.JoinedStr, ast.BinOp))}
+    pending = list(roots)
+    while pending:
+        for child in _children(pending.pop()):
+            if child in roots:
+                roots.remove(child)
+            else:
+                pending.append(child)
+    for root in roots:
+        for part, following in pairwise(chain(_parts(root), (None,))):
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                arm = part.value.startswith("_arm") and _boundary(part.value[4:5])
+                dynamic = following is not None and not isinstance(following, ast.Constant)
+                if arm or (dynamic and part.value.endswith(("joint", "link_"))):
+                    yield part
+
+
+def _number(node: ast.expr) -> bool:
+    kinds = (int, float, complex)
+    match node:
+        case ast.BinOp(left, ast.Add() | ast.Sub(), ast.Constant(complex())):
+            node = left
+            kinds = (int, float)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        node = node.operand
+    return isinstance(node, ast.Constant) and type(node.value) in kinds
+
+
+def _width_exceptions(path: str, nodes: Collection[ast.AST]) -> set[ast.AST]:
+    ignored = set()
+    for node in nodes:
+        match node:
+            case ast.Module():
+                for statement in node.body:
+                    match statement:
+                        case ast.Assign([ast.Name(name)]) | ast.AnnAssign(ast.Name(name), value=ast.expr()):
+                            if (path, name) in NOT_WIDTHS:
+                                ignored.update(ast.walk(statement))
+            case ast.keyword(arg="num_envs" | "figsize" | "eef_subtask_constraint_tuple"):
+                ignored.update(ast.walk(node.value))
+            case ast.Slice(lower=ast.Constant(value=int(3)), upper=ast.Constant(value=int(7)) as upper, step=None):
+                ignored.add(upper)
+    return ignored
+
+
 def sites(
     path: str, source: str, nodes: Iterable[ast.AST], *, tracked: Collection[str]
 ) -> tuple[Site, ...]:
     """Report shared sites in source order from the nodes of a parsed file."""
     if not shared(path, tracked):
         return ()
+    nodes = tuple(nodes)
+    ignored = _width_exceptions(path, nodes)
+    built = set(_built_names(path, nodes))
+    tuple_indices = {
+        node.slice: node for node in nodes if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Tuple)
+    }
     hits = []
     arm_patterns = set()
     for node in nodes:
@@ -86,14 +170,23 @@ def sites(
                 if name in ARM_ATTRIBUTES:
                     arm_patterns.add((pattern.lineno, pattern.col_offset))
             continue
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and _has_name(node.value):
-            reason = Reason.NAME
+        reasons = []
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _has_name(node.value):
+                reasons.append(Reason.NAME)
+            if node in built:
+                reasons.append(Reason.BUILT)
         elif isinstance(node, ast.Attribute) and node.attr in ARM_ATTRIBUTES:
-            reason = Reason.ATTRIBUTE
-        else:
+            reasons.append(Reason.ATTRIBUTE)
+        elif isinstance(node, ast.Constant) and type(node.value) is int and node.value in WIDTHS and node not in ignored:
+            reasons.append(Reason.WIDTH)
+        elif isinstance(node, (ast.List, ast.Tuple)) and len(node.elts) in WIDTHS and all(map(_number, node.elts)):
+            node = tuple_indices.get(node, node)
+            reasons.append(Reason.LITERAL)
+        if not reasons:
             continue
         expression = ast.get_source_segment(source, node)
-        hits.append(Site(path, node.lineno, node.col_offset, expression, reason))
+        hits.extend(Site(path, node.lineno, node.col_offset, expression, reason) for reason in reasons)
     if arm_patterns:
         hits.extend(_pattern_sites(path, source, arm_patterns))
     return tuple(sorted(hits, key=lambda site: (site.line, site.column)))
