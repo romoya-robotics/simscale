@@ -5,7 +5,9 @@ import tempfile
 import traceback
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, nullcontext
+from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 import check_common
 import numpy as np
@@ -22,6 +24,102 @@ ASSETS = (
     ("cooktop", "objects/Cooktop_eval/induction_cooktop_000000"),
 )
 ARMS = ("left_arm", "right_arm")
+
+
+def check_gripper_reset() -> None:
+    root = check_common.REPO_ROOT / "scripts/checks/data/demos/PutChargerInDrawer/human_source/objects"
+    assets = {"charger": str(root / "Charger/charger_000000"), "cabinet": str(root / "Cabinet/two_drawer_cabinet_000000")}
+    robot = {"gripper": {"left_finger_open_pos": 0.0, "left_finger_closed_pos": -0.0475, "right_finger_open_pos": -0.03}}
+
+    def task(overrides, noise=0.0):
+        return make_task_env(PutChargerInDrawerManagerEnvCfg, lambda cfg, **kw: cfg, env_name="PutChargerInDrawer-v0",
+                             assets_instance_paths=assets, mode="replay", device="cpu", seed=0, num_envs=2, config_overrides=overrides,
+                             init_joint_pos_randomization=noise, disable_default_recorder=True, observation_modalities=["proprioception"])
+
+    patched = task({"robot": {"gripper": {"right_finger_open_pos": -0.04}}})
+    patched.from_dict(migrate_robot_config({"_robot_spec": {"raw": robot}}))
+    np.testing.assert_equal(build_yam_articulation(patched._robot_spec).init_state.joint_pos["left_finger"], 0.0)
+    restored = task({"robot": {"gripper": {"right_finger_open_pos": -0.035}}})
+    saved = patched.to_dict()
+    del saved["cabinet_descriptor"]
+    restored.from_dict(migrate_robot_config(saved))
+    randomized = task({"robot": robot}, noise=0.01)
+    patched.scene.left_arm.init_state.joint_pos.update(left_finger=-0.02, right_finger=-0.02)
+    explicit = task({"robot": robot})
+    explicit.scene.left_arm.init_state.joint_pos.update(left_finger=-0.0475, right_finger=-0.0475)
+    explicit.scene.right_arm.init_state.joint_pos.update(left_finger=-0.01, right_finger=-0.01)
+    edited = task({})
+    edited.from_dict(migrate_robot_config({"_robot_spec": {"raw": robot}}))
+    edited.scene.left_arm.init_state.joint_pos.update(left_finger=-0.0475, right_finger=-0.0475)
+    edited.scene.right_arm.init_state.joint_pos["left_finger"] = -0.03
+    edited_saved = edited.to_dict()
+    del edited_saved["cabinet_descriptor"]
+    reloaded = task({})
+    post_start, consecutive = task({"robot": robot}), task({"robot": robot})
+    reloaded.from_dict(migrate_robot_config(edited_saved))
+    legacy, override = task({"robot": robot}), task({"robot": robot})
+    del saved["_gripper_defaults_m"]
+    for name in ARMS:
+        saved["scene"][name]["init_state"]["joint_pos"].update(left_finger=-0.0475, right_finger=-0.0475)
+    legacy.from_dict(migrate_robot_config(saved))
+    override.from_dict(migrate_robot_config(saved))
+    override.scene.left_arm.init_state.joint_pos.update(left_finger=-0.0475, right_finger=-0.0475)
+    for cfg, left_m, right_m in (
+        (task({"robot": robot}), 0.0, -0.03), (patched, -0.02, -0.03), (restored, 0.0, -0.03),
+        (randomized, None, None), (legacy, 0.0, -0.03), (explicit, -0.0475, -0.01),
+        (edited, -0.0475, -0.03), (reloaded, -0.0475, -0.03), (override, -0.0475, -0.03), (post_start, 0.0, -0.03),
+        (consecutive, 0.0, -0.03),
+    ):
+        with closing(PutChargerInDrawerManager(cfg)) as env:
+            check_common.assert_layer_units(env.sim.stage, Usd, UsdGeom)
+            if cfg is edited:
+                saved = env.cfg.to_dict()
+                arm = {"init_state": saved["scene"]["right_arm"]["init_state"]}
+                imported = migrate_robot_config({"_gripper_defaults_m": saved["_gripper_defaults_m"], "scene": {"right_arm": arm}})
+                consecutive.from_dict({"scene": {"right_arm": {"init_state": {"joint_pos": {"right_finger": -0.01}}}}})
+                consecutive.from_dict(imported)
+                post_start.from_dict(imported)
+                post_start.scene.right_arm.init_state.joint_pos["right_finger"] = -0.03
+                post_start.from_dict({"_robot_spec": {"raw": {"gripper": {"right_finger_open_pos": -0.035}}}})
+            env.reset(seed=0, warm_up=cfg is not randomized)
+            if cfg is not randomized:
+                for name, initial_m in zip(ARMS, (left_m, right_m), strict=True):
+                    arm = env.scene[name]
+                    ids = [arm.joint_names.index(joint) for joint in ("left_finger", "right_finger")]
+                    np.testing.assert_array_equal(arm.data.joint_pos.torch[0, ids].tolist(), [np.float32(initial_m)] * 2)
+            hold = YamActionLayout.hold_position(env)
+            close = hold.clone()
+            close[:, YamActionLayout.RIGHT_GRIPPER] = 0.0
+            contact = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+            with patch.object(env.robot, "is_grasping", return_value=(~contact, contact)), patch.object(
+                env.robot.right_arm, "grasped_body_index", return_value=torch.zeros_like(contact, dtype=torch.long)
+            ):
+                for action, engage in ((hold, True), (close, True), (hold, False), (close, True), (hold, False)):
+                    env.step(action)
+                    np.testing.assert_equal(env.grasp_assists["right_handle"].engaged.tolist(), [engage, engage])
+                env.reset(seed=0, env_ids=torch.tensor([0]))
+                hold[0] = YamActionLayout.hold_position(env)[0]
+                env.step(hold)
+                np.testing.assert_equal(env.grasp_assists["right_handle"].engaged.tolist(), [True, False])
+                if cfg is explicit:
+                    env.reset(seed=0, warm_up=False)
+                    state = deepcopy(env.scene.get_state(is_relative=False))
+                    positions = state["articulation"]["right_arm"]["joint_position"]
+                    for joint in ("left_finger", "right_finger"):
+                        positions[:, env.scene["right_arm"].joint_names.index(joint)] = -0.02
+                    env_ids = torch.arange(env.num_envs, device=env.device)
+                    restore_action_initial_state(env.scene, state, env_ids)
+                    refresh_replay_observations(env, [], env_ids)
+                    action = YamActionLayout.hold_position(env)
+                    np.testing.assert_array_equal(action[:, YamActionLayout.RIGHT_GRIPPER].tolist(), [np.float32(-0.02)] * 2)
+                    action[1, YamActionLayout.RIGHT_GRIPPER] = -0.025
+                    env.step(action)
+                    np.testing.assert_equal(env.grasp_assists["right_handle"].engaged.tolist(), [True, False])
+                    env.reset_to(state, env_ids=env_ids)
+                    action = YamActionLayout.hold_position(env)
+                    action[0, YamActionLayout.RIGHT_GRIPPER] = -0.025
+                    env.step(action)
+                    np.testing.assert_equal(env.grasp_assists["right_handle"].engaged.tolist(), [False, True])
 
 
 def capture(output: Path) -> None:
@@ -112,7 +210,13 @@ if __name__ == "__main__":
     try:
         from pxr import Usd, UsdGeom
 
+        from simscale.envs.tasks.put_charger_in_drawer_manager import PutChargerInDrawerManager
+        from simscale.envs.tasks.put_charger_in_drawer_manager_cfg import PutChargerInDrawerManagerEnvCfg
+        from simscale.envs.tasks.yam_bimanual_env import make_task_env
+        from simscale.robot.spec import migrate_robot_config
+        from simscale.robot.yam import YamActionLayout, build_yam_articulation
         from simscale.teleoperation.teleop_server import BimanualRPCServer
+        from simscale.utils.replay import refresh_replay_observations, restore_action_initial_state
         from simscale.utils.task_creation import create_task_environment
 
         print(f"[CHECK] Isaac Sim {importlib.metadata.version('isaacsim')}")
@@ -121,6 +225,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temporary:
             output = args.output_dir or Path(temporary)
             capture(output)
+            check_gripper_reset()
             with nullcontext() if args.output_dir else check_common.golden_files(write=False):
                 exit_code = check_common.finish_outputs(OUTPUT_NAMES, output, args)
     finally:

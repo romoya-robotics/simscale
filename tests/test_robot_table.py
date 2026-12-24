@@ -9,6 +9,44 @@ from simscale.robot.spec import RobotSpec, get_robot, migrate_robot_config
 
 
 class RobotTableTest(unittest.TestCase):
+    def test_side_counts(self):
+        raw = get_robot().raw
+        left, right = raw["manipulators"].values()
+        for rows, missing, repeated in (
+            ((), ["left", "right"], []), ((left,), ["right"], []), ((right,), ["left"], []),
+            ((left, left), ["right"], ["left"]), ((right, right), ["left"], ["right"]),
+            ((left, left, right), [], ["left"]), ((right, right, left), [], ["right"]),
+            ((left, left, right, right), [], ["left", "right"]),
+        ):
+            with self.subTest(missing=missing, repeated=repeated):
+                raw["manipulators"] = {f"arm{i}": row for i, row in enumerate(rows)}
+                with self.assertRaises(ValueError) as error:
+                    RobotSpec("yam", raw)
+                self.assertEqual(str(error.exception), f"Manipulator sides: missing={missing}, repeated={repeated}")
+
+    def test_table_order(self):
+        raw = get_robot().raw
+        left, right = raw["manipulators"].values()
+        for rows in ({"b": left, "a": right}, {"a": right, "b": left}):
+            spec = RobotSpec("yam", {**raw, "manipulators": rows})
+            self.assertEqual([arm.name for arm in spec.manipulators], list(rows))
+            self.assertEqual(spec.manipulator_for(Side.LEFT).name, "b")
+            self.assertEqual(spec.manipulator_for(Side.RIGHT).name, "a")
+
+    def test_omitted_cameras(self):
+        raw = get_robot().raw
+        del raw["cameras"]
+        self.assertEqual(RobotSpec("yam", raw).camera_names, [])
+        self.assertNotIn("cameras", raw)
+        patch = {"_robot_spec": {"raw": {"usd_dir": "robot"}}}
+        self.assertEqual(migrate_robot_config(patch), patch)
+
+    def test_invalid_scene(self):
+        for scene in (None, {"right_arm": None}, {"left_arm": {"init_state": None}},
+                      {"right_arm": {"init_state": {"joint_pos": None}}}):
+            with self.subTest(scene=scene), self.assertRaisesRegex(ValueError, "scene.*None"):
+                migrate_robot_config({"_gripper_defaults_m": (None, None), "scene": scene})
+
     def test_pre_table_document(self):
         raw = get_robot(overrides={"gripper": {"command_joint": "custom"}}).raw
         del raw["usd_dir"], raw["manipulators"]
@@ -152,6 +190,11 @@ class RobotTableTest(unittest.TestCase):
         del raw["usd_dir"], raw["manipulators"], raw["gripper"]["command_joint"], raw["gripper"]["mirror_joints"]
         for arm in raw["arms"].values():
             del arm["name"]
+        arm = {"init_state": {"joint_pos": {"left_finger": -0.0475, "right_finger": -0.0475}}}
+        scene = dict.fromkeys(("left_arm", "right_arm"), arm)
+        restored = migrate_robot_config({"scene": scene, "_gripper_defaults_m": (-0.0475, None)})["scene"]
+        self.assertEqual(restored["right_arm"], arm)
+        self.assertIsNone(restored["left_arm"]["init_state"]["joint_pos"]["left_finger"])
         for section, key, field, value in (
             ("arms", "left", "position", [0.27, 0.305, 0.76]),
             ("cameras", "top", "position", [0.12, 0.04, 1.66]),
@@ -160,7 +203,8 @@ class RobotTableTest(unittest.TestCase):
             with self.subTest(section=section):
                 patch = {**raw, section: {key: {field: value}}}
                 spec = get_robot(overrides={"gripper": {"command_joint": "jaw"}})
-                saved = migrate_robot_config({"_robot_spec": {"name": "yam", "raw": patch}})
-                update_class_from_dict({"_robot_spec": spec}, saved)
+                saved = {"_robot_spec": {"name": "yam", "raw": patch}}
+                self.assertEqual(migrate_robot_config({**saved, "scene": scene})["scene"], scene)
+                update_class_from_dict({"_robot_spec": spec}, migrate_robot_config(saved))
                 self.assertEqual(spec.raw[section][key][field], value)
                 self.assertEqual(spec.manipulator_for(Side.LEFT).gripper.command_joint, "jaw")

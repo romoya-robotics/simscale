@@ -12,6 +12,7 @@ Use :func:`get_robot` to obtain the spec for a named robot, e.g. ``get_robot("ya
 
 import os
 import math
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,34 @@ _CONTACT_SENSOR_SUFFIX = "_contact"
 
 def _read_robot_yaml(name: str) -> dict:
     return yaml.safe_load(Path(_ROBOT_CFG_DIR, f"{name}.yaml").read_text(encoding="utf-8"))
+
+
+YAM_LEGACY_OPENINGS_M = (-0.0475, -0.0475)
+_FingerPair = tuple[float | None, float | None]
+
+
+def gripper_defaults_m(value: object) -> tuple[_FingerPair, _FingerPair]:
+    def pair_m(raw: object) -> _FingerPair:
+        if not isinstance(raw, (tuple, list)):
+            raw = (raw, raw)
+        if len(raw) != 2:
+            raise ValueError(f"Invalid gripper defaults in m: {value!r}")
+        try:
+            return tuple(None if x is None else gripper_endpoint_m(x) for x in raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid gripper defaults in m: {value!r}") from exc
+
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        raise ValueError(f"Invalid gripper defaults in m: {value!r}")
+    return pair_m(value[0]), pair_m(value[1])
+
+
+def pending_joint_positions(positions: dict, prior_m: _FingerPair) -> dict:
+    pending = dict(positions.items())
+    for joint, open_m in zip(("left_finger", "right_finger"), prior_m, strict=True):
+        if (value := pending.get(joint)) is not None and gripper_endpoint_m(value) == open_m:
+            pending[joint] = None
+    return pending
 
 
 def normalize_gripper_positions(raw: dict | None) -> None:
@@ -68,14 +97,12 @@ def _normalize_raw(raw: dict) -> None:
     normalize_gripper_positions(raw)
     if isinstance(rows := raw.get("manipulators"), dict):
         raw["manipulators"] = {name: deepcopy(row) for name, row in rows.items()}
-    cameras = raw.get("cameras", {})
-    if not isinstance(cameras, dict):
+    if not isinstance(cameras := raw.get("cameras", {}), dict):
         raise ValueError(f"Invalid cameras: {cameras!r}")
     for name, camera in cameras.items():
         if name == "intrinsic_resolution" or not isinstance(camera, dict):
             continue
-        mount = camera.get("prim_path")
-        if isinstance(mount, dict):
+        if isinstance(mount := camera.get("prim_path"), dict):
             if mount.keys() != {"arm", "path"}:
                 raise ValueError(f"Invalid camera prim_path for {name}: {mount!r}")
             arm = validated_name("camera arm", mount["arm"])
@@ -86,18 +113,15 @@ def _normalize_raw(raw: dict) -> None:
 
 
 def _has_fields(value: object, template: object) -> bool:
-    if not isinstance(template, dict):
-        return True
-    return isinstance(value, dict) and all(
+    return not isinstance(template, dict) or (isinstance(value, dict) and all(
         key in value and _has_fields(value[key], field) for key, field in template.items()
-    )
+    ))
 
 
 def _pre_table_yam(name: str | None, raw: dict) -> bool:
-    arms = raw.get("arms")
     return (name == "yam" and {"fingers", "cameras"} <= raw.keys()
-            and not {"usd_dir", "manipulators"}.intersection(raw)
-            and isinstance(arms, dict) and arms.keys() == {"left", "right"}
+            and {"usd_dir", "manipulators"}.isdisjoint(raw)
+            and isinstance(arms := raw.get("arms"), dict) and arms.keys() == {"left", "right"}
             and all(isinstance(arm, dict) and "name" not in arm for arm in arms.values()))
 
 
@@ -112,13 +136,32 @@ def _complete_legacy_yam(raw: dict) -> bool:
 
 
 def migrate_robot_config(config: dict) -> dict:
-    """Prepare a saved task for Isaac Lab's ordered from_dict merge.
-
-    For YAM tasks, apply pending robot defaults before scene and event fields in this or a later patch.
-    """
+    """Prepare Isaac Lab's from_dict merge so robot defaults precede explicit scene and event settings."""
     result = deepcopy(config)
+    for side in Side:
+        node = result
+        arm = f"{side.value}_arm"
+        for key in ("scene", arm, "init_state", "joint_pos"):
+            if not isinstance(node := node.get(key, {}), dict):
+                raise ValueError(f"Invalid scene field {key}: {node!r}")
+        if arm in result.get("scene", {}):
+            result["scene"][arm] = deepcopy(result["scene"][arm])
     if isinstance(resolved := result.get("_resolved_config"), dict):
         normalize_gripper_positions(resolved.get("robot"))
+    match result:
+        case {"_gripper_defaults_m": _} | {
+            "_robot_spec": {"name": "yam", "raw": {"arms": _, "cameras": _, "fingers": _, "gripper": _}},
+            "scene": {
+                "left_arm": {"init_state": {"joint_pos": {"left_finger": _, "right_finger": _}}},
+                "right_arm": {"init_state": {"joint_pos": {"left_finger": _, "right_finger": _}}},
+            },
+        } if "_gripper_defaults_m" in result or _complete_legacy_yam(result["_robot_spec"]["raw"]):
+            defaults_m = gripper_defaults_m(result.get("_gripper_defaults_m", YAM_LEGACY_OPENINGS_M))
+            for side, prior_m in zip(Side, defaults_m, strict=True):
+                match result.get("scene", {}).get(f"{side.value}_arm"):
+                    case {"init_state": {"joint_pos": dict() as positions} as state}:
+                        state["joint_pos"] = pending_joint_positions(positions, prior_m)
+            result["_gripper_defaults_m"] = (None, None)
     robot = result.get("_robot_spec")
     if isinstance(robot, dict):
         for key in ("_grippers", "articulations", "_arm_keys", "_camera_paths", "manipulators", "_by_side", "_by_name"):
@@ -129,12 +172,8 @@ def migrate_robot_config(config: dict) -> dict:
             else:
                 _normalize_raw(raw)
     if "scene" in result or "events" in result:
-        ordered = {}
-        if "_robot_spec" in result:
-            ordered["_robot_spec"] = result.pop("_robot_spec")
-        ordered["_apply_robot_defaults"] = True
-        ordered.update(result)
-        return ordered
+        first = {"_robot_spec": result.pop("_robot_spec")} if "_robot_spec" in result else {}
+        return {**first, "_apply_robot_defaults": True, **result}
     return result
 
 
@@ -162,13 +201,12 @@ class RobotSpec:
         self.raw = deepcopy(_mapping("robot", data))
         if _pre_table_yam(name, self.raw):
             defaults = _read_robot_yaml(name)
-            self.raw["usd_dir"] = defaults["usd_dir"]
-            self.raw["manipulators"] = defaults["manipulators"]
+            self.raw.update(usd_dir=defaults["usd_dir"], manipulators=defaults["manipulators"])
             for side, arm in self.raw["arms"].items():
                 arm["name"] = defaults["arms"][side]["name"]
-            gripper = self.raw.get("gripper")
-            if isinstance(gripper, dict) and not {"command_joint", "mirror_joints"}.intersection(gripper):
+            if isinstance(gripper := self.raw.get("gripper"), dict) and {"command_joint", "mirror_joints"}.isdisjoint(gripper):
                 gripper.update({key: defaults["gripper"][key] for key in ("command_joint", "mirror_joints")})
+        self.raw.setdefault("cameras", {})
         _normalize_raw(self.raw)
         self._parse()
 
@@ -226,13 +264,15 @@ class RobotSpec:
                 _sequence("keypoints", p) for p in _sequence("keypoints", points)
             ))
 
-        rows = _mapping("manipulators", data.get("manipulators"))
-        manipulators = tuple(
-            self._parse_arm(key, _mapping(key, row), pads, grippers, articulations) for key, row in rows.items()
-        )
+        if not isinstance(rows := data.get("manipulators"), dict):
+            raise ValueError(f"Expected a manipulators mapping, got {rows!r}")
+        manipulators = tuple(self._parse_arm(k, _mapping(k, row), pads, grippers, articulations) for k, row in rows.items())
+        counts = Counter(m.side for m in manipulators)
+        missing = [side.value for side in Side if not counts[side]]
+        repeated = [side.value for side in Side if counts[side] > 1]
+        if missing or repeated:
+            raise ValueError(f"Manipulator sides: missing={missing}, repeated={repeated}")
         by_side = {m.side: m for m in manipulators}
-        if len(by_side) != len(rows):
-            raise ValueError(f"Repeated manipulator side: {[m.side for m in manipulators]}")
         return _RobotTable(articulations, arm_keys, camera_paths, manipulators, by_side, {m.name: m for m in manipulators})
 
     def _parse_arm(self, name: str, row: dict, pads: dict, grippers: dict, articulations: dict) -> Manipulator:
