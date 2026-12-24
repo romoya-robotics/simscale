@@ -52,6 +52,30 @@ class ComparisonTest(unittest.TestCase):
         x, y = ({"a": r.view([("samples", sample, 2)]), "id": r[["f0"]], "gap": r.view(gap)} for r in records)
         self.assertEqual([d.message.split(": ")[0] for d in check_common.compare_arrays("file.npz", x, y)], ["file.npz:a.samples.f1[0, 1]"])
 
+    def test_npz_stored_record_bytes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "records.npz"
+        dtype = np.dtype("i1,i2", align=True)
+        for save in (np.savez, np.savez_compressed):
+            for shape, offset, index in (((), 0, "[]"), ((2, 3), 8, "[0, 1]")):
+                raw = bytearray(range(24 if shape else 4))
+                records = np.frombuffer(raw, dtype).reshape(shape, order="F")
+                path.resolve().relative_to(root)
+                save(path, records=records)
+                first = check_common.read_arrays(path)
+                with self.subTest(save=save, shape=shape):
+                    self.assertEqual(first["records"].tobytes(order="F"), bytes(raw))
+                    self.assertEqual(check_common.compare_arrays(path.name, first, check_common.read_arrays(path)), [])
+                for byte in (offset + 1, offset):
+                    with self.subTest(save=save, shape=shape, byte=byte):
+                        raw[byte] ^= 1
+                        path.resolve().relative_to(root)
+                        save(path, records=records)
+                        raw[byte] ^= 1
+                        found = check_common.compare_arrays(path.name, first, check_common.read_arrays(path))
+                        self.assertEqual([diff.values for diff in found], [1])
+                        self.assertIn(f"records{index}", found[0].message)
+
     def test_each_array_difference_is_reported(self):
         values = np.arange(6, dtype=np.float32).reshape(2, 3)
         one_ulp, negative_zero = values.copy(), values.copy()
@@ -112,6 +136,23 @@ class ComparisonTest(unittest.TestCase):
                     self.assertEqual(len(found), 1, found)
                     self.assertIn(key, found[0].message)
         self.assertEqual(len(check_common.compare_arrays(path.name, read(), read(record=(8, (1.0, 3.0))))), 2)
+
+    def test_hdf5_array_type_keeps_dataset_dimensions(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "out.hdf5"
+
+        def read(shape, dtype):
+            path.resolve().relative_to(root)
+            with h5py.File(path, "w") as file:
+                file.create_dataset("row", shape, dtype=dtype)
+            return check_common.read_arrays(path)
+
+        for shape in ((), (0,), (1,)):
+            with self.subTest(shape=shape):
+                rows = read(shape, np.dtype(("i4", (2,))))
+                self.assertEqual(check_common.compare_arrays(path.name, rows, check_common.read_arrays(path)), [])
+                expanded = read((*shape, 2), "i4")
+                self.assertEqual(len(check_common.compare_arrays(path.name, rows, expanded)), 1)
 
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:

@@ -217,13 +217,26 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                         raise ValueError(f"duplicate array {key!r}")
                     with data.zip.open(member) as stream:
                         arrays[key] = np.lib.format.read_array(stream, allow_pickle=False)
+                        value = arrays[key]
+                        if value.dtype.names is not None and value.nbytes:
+                            # NumPy copies fields from streams and leaves record padding uninitialized.
+                            stream.seek(-value.nbytes, os.SEEK_CUR)
+                            if stream.readinto(value.ravel(order="K").view(np.uint8)) != value.nbytes:
+                                raise ValueError(f"{member.filename} has incomplete record data")
+                            arrays[key] = value.view(np.dtype(value.dtype, metadata={"stored_record": True}))
                         if stream.read(1):
                             raise ValueError(f"{member.filename} contains data after the array")
         except (EOFError, ValueError, TokenError, BadZipFile, ZlibError) as error:
             raise CheckFailed(f"{path}: expected an NPZ archive: {error}") from error
     else:
+        arrays = {}
         with h5py.File(path, "r") as file:
-            arrays = {item.name.removeprefix("/"): item[...] for item in datasets(file)}
+            for item in datasets(file):
+                value = item[...]
+                if item.shape is not None and item.dtype.subdtype:
+                    dtype = np.dtype(value.dtype, metadata={"hdf5_array_dtype": item.dtype})
+                    value = np.asarray(value, dtype=dtype)
+                arrays[item.name.removeprefix("/")] = value
     for key, value in arrays.items():
         require_finite(np.asarray(value), f"{path}:{key}")
     return arrays
@@ -269,7 +282,8 @@ def compare_arrays(name: str, a: Mapping[str, ArrayValue], b: Mapping[str, Array
             found.append(Difference(f"{name}:{key}: data type metadata differs"))
         elif x.shape is None:
             return
-        elif hdf5_dataset and x.dtype.names is not None and not x.dtype.hasobject:
+        elif (x.dtype.names is not None and not x.dtype.hasobject
+              and (hdf5_dataset or (x.dtype.metadata or {}).get("stored_record"))):
             compare(key, x.view(np.void), y.view(np.void))
         elif x.dtype.names is not None:
             for field in x.dtype.names:
