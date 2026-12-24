@@ -3,6 +3,7 @@ import copy
 import enum
 import fcntl
 import json
+import lzma
 import os
 import shutil
 import site
@@ -19,7 +20,7 @@ from functools import partial
 from pathlib import Path
 from tokenize import TokenError
 from typing import BinaryIO
-from zipfile import ZIP_DEFLATED, BadZipFile, ZipInfo
+from zipfile import ZIP_LZMA, BadZipFile, ZipInfo
 from zlib import error as ZlibError
 
 import h5py
@@ -198,7 +199,7 @@ def require_finite(values: np.ndarray, location: str) -> None:
         raise CheckFailed(f"{location} contains a nonfinite value: {values[~finite][0]}")
 
 
-def check_zip_member(file: BinaryIO, member: ZipInfo) -> None:
+def check_zip_member(file: BinaryIO, member: ZipInfo) -> int:
     file.seek(member.header_offset)
     flags, method, crc, packed, size, name_len, extra_len = struct.unpack("<6xHH4xIIIHH", file.read(30))
     if member.volume != 0 or (flags, method) != (member.flag_bits, member.compress_type):
@@ -214,14 +215,35 @@ def check_zip_member(file: BinaryIO, member: ZipInfo) -> None:
             extra = extra[4 + length:]
         else:
             raise ValueError(f"missing ZIP64 sizes for {member.filename}")
+    start = member.header_offset + 30 + name_len + extra_len
     expected = member.CRC, member.compress_size, member.file_size
     if has_descriptor := flags & 8:
-        file.seek(member.header_offset + 30 + name_len + extra_len + member.compress_size)
+        file.seek(start + member.compress_size)
         descriptor = struct.pack("<IQQ" if zip64 else "<III", *expected)
         if not file.read(len(descriptor) + 4).startswith((descriptor, b"PK\x07\x08" + descriptor)):
             raise ValueError(f"inconsistent data descriptor for {member.filename}")
     if (crc, packed, size) != expected and not (has_descriptor and crc == packed == size == 0):
         raise ValueError(f"inconsistent checksum or sizes for {member.filename}")
+    return start
+
+
+def check_sized_lzma(file: BinaryIO, member: ZipInfo, start: int) -> None:
+    # Without ZIP flag bit 1, LZMA needs the declared output size to recognize the end of the stream.
+    file.seek(start)
+    length, properties = struct.unpack("<2xH5s", file.read(9))
+    if length != 5 or member.compress_size < 9:
+        raise ValueError(f"invalid LZMA header for {member.filename}")
+    decoder = lzma.LZMADecompressor(lzma.FORMAT_ALONE)
+    decoder.decompress(properties + struct.pack("<Q", member.file_size))
+    remaining = member.compress_size - 9
+    while not decoder.eof:
+        chunk = file.read(min(remaining, 65536)) if decoder.needs_input else b""
+        if decoder.needs_input and not chunk:
+            raise ValueError(f"incomplete LZMA stream for {member.filename}")
+        remaining -= len(chunk)
+        decoder.decompress(chunk, max_length=65536)
+    if remaining or decoder.unused_data:
+        raise ValueError(f"trailing LZMA data for {member.filename}")
 
 
 def read_arrays(path: Path) -> dict[str, np.ndarray]:
@@ -257,21 +279,26 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                     key = member.filename.removesuffix(".npy")
                     if key in arrays:
                         raise ValueError(f"duplicate array {key!r}")
-                    check_zip_member(data.zip.fp, member)
+                    start = check_zip_member(data.zip.fp, member)
                     # ZipExtFile stops at file_size even if the compressed stream has more data.
                     probe = copy.copy(member)
-                    probe.file_size += 1
+                    sized_lzma = member.compress_type == ZIP_LZMA and not member.flag_bits & 2
+                    if sized_lzma:
+                        check_sized_lzma(data.zip.fp, member, start)
+                    else:
+                        probe.file_size += 1
                     with data.zip.open(probe) as stream:
                         arrays[key] = np.lib.format.read_array(stream, allow_pickle=False)
                         if stream.read(1):
                             raise ValueError(f"{member.filename} contains data after the array")
-                        if member.compress_type == ZIP_DEFLATED:
-                            decoder = stream._decompressor
-                            if stream._compress_left or not decoder.eof or decoder.unused_data:
+                        if not sized_lzma and (decoder := stream._decompressor) is not None:
+                            if member.compress_type == ZIP_LZMA:
+                                decoder = decoder._decomp
+                            if stream._compress_left or decoder.unused_data or not decoder.eof:
                                 raise ValueError(f"{member.filename} has an inconsistent compressed size")
                         if stream.tell() != member.file_size:
                             raise ValueError(f"{member.filename} has {stream.tell()} bytes, expected {member.file_size}")
-        except (EOFError, ValueError, TokenError, BadZipFile, ZlibError, struct.error) as error:
+        except (EOFError, ValueError, TokenError, BadZipFile, ZlibError, lzma.LZMAError, struct.error) as error:
             raise CheckFailed(f"{path}: expected an NPZ archive: {error}") from error
     else:
         with h5py.File(path, "r") as file:

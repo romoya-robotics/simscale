@@ -2,6 +2,7 @@ import io
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -105,9 +106,9 @@ class GoldenPublicationTest(unittest.TestCase):
         return subprocess.run([sys.executable, self.script, "--write-golden"], cwd=self.repo,
                               env=dict(self.env, **env), text=True, capture_output=True)
 
-    def write_members(self, members):
+    def write_members(self, members, compression=zipfile.ZIP_DEFLATED):
         path = self.outputs / "last.npz"
-        with zipfile.ZipFile(self.safe(path), "w", zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(self.safe(path), "w", compression) as archive:
             archive.comment = b"run 7"
             for name, value in members:
                 with archive.open(name, "w") as stream:
@@ -243,6 +244,40 @@ class GoldenPublicationTest(unittest.TestCase):
                         damaged[directory:directory] = b"x"
                     self.safe(path).write_bytes(damaged)
                     self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
+
+    def test_invalid_worker_outputs_with_incomplete_compression_streams(self):
+        for compression in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            path = self.write_members([("a.npy", 42)], compression)
+            self.assertEqual(check_common.read_arrays(path)["a"], 42)
+            original = path.read_bytes()
+            directory = original.rindex(b"PK\x01\x02")
+            end_record = original.rindex(b"PK\x05\x06")
+            for invalid_tail in (b"", original[directory - 1:directory] + b"x"):
+                with self.subTest(compression=zipfile.compressor_names[compression], truncated=not invalid_tail):
+                    damaged = bytearray(original)
+                    for offset in (18, directory + 20, end_record + 16):
+                        value, = struct.unpack_from("<I", damaged, offset)
+                        struct.pack_into("<I", damaged, offset, value + len(invalid_tail) - 1)
+                    damaged[directory - 1:directory] = invalid_tail
+                    self.safe(path).write_bytes(damaged)
+                    self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
+                    if compression == zipfile.ZIP_LZMA:
+                        damaged[6] = damaged[damaged.rindex(b"PK\x01\x02") + 8] = 0
+                        self.safe(path).write_bytes(damaged)
+                        self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
+
+    def test_lzma_without_end_marker(self):
+        # Python's ZIP writer always adds an LZMA end marker. This archive stores a.npy with only a size.
+        archive = bytes.fromhex(
+            "504b03043f0000000e0000002100a4cf830e640000008800000005000000612e6e7079090405000000000100"
+            "0049938262d07927f552fe76e619056148ded5a44da4db2eb56cbede5a126165d898baa4516e4e83601ac7ae"
+            "314c6bb415534edfa2bfe7fd1fc4c797b4096d7f9b39887319568438faba5cb428204fd1c0959d3d00000000"
+            "000000504b01023f033f0000000e0000002100a4cf830e640000008800000005000000000000000000000080"
+            "0100000000612e6e7079504b0506000000000100010033000000870000000000"
+        )
+        path = self.outputs / "last.npz"
+        self.safe(path).write_bytes(archive)
+        self.assertEqual(check_common.read_arrays(path)["a"], 42)
 
     def test_invalid_worker_outputs_with_streamed_zip64(self):
         path = self.outputs / "last.npz"
