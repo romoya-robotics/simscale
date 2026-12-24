@@ -185,6 +185,60 @@ def assert_layer_units(stage, usd, usd_geom) -> None:
     print(f"[CHECK] {len(layers)} layers have the expected units")
 
 
+def record_gaps(field: h5py.h5t.TypeID) -> np.ndarray:
+    size = field.get_size()
+    if isinstance(field, h5py.h5t.TypeArrayID):
+        base = record_gaps(field.get_super())
+        return np.tile(base, size // base.size)
+    if not isinstance(field, h5py.h5t.TypeCompoundID) or not field.detect_class(h5py.h5t.REFERENCE):
+        return np.zeros(size, dtype=bool)
+    gaps = np.ones(size, dtype=bool)
+    for index in range(field.get_nmembers()):
+        start = field.get_member_offset(index)
+        child = record_gaps(field.get_member_type(index))
+        gaps[start:start + child.size] = child
+    return gaps
+
+
+def reference_padding(item: h5py.Dataset) -> bytes | None:
+    source = item.id
+    record = source.get_type()
+    if (not item.size or not record.detect_class(h5py.h5t.REFERENCE)
+            or record.detect_class(h5py.h5t.VLEN) or record.detect_class(h5py.h5t.STRING)):
+        return None
+    gaps = record_gaps(record)
+    size = record.get_size()
+    layout = source.get_create_plist()
+    if not gaps.any() or layout.get_external_count() or layout.fill_value_defined() != h5py.h5d.FILL_VALUE_DEFAULT:
+        return None
+    if source.get_space_status() == h5py.h5d.SPACE_STATUS_NOT_ALLOCATED:
+        return bytes(item.size * int(gaps.sum()))
+    if layout.get_layout() == h5py.h5d.CONTIGUOUS and item.file.driver == "sec2" and source.get_offset() is not None:
+        raw = np.empty(item.size * size, dtype=np.uint8)
+        done = 0
+        while done < raw.size:
+            count = os.preadv(item.file.id.get_vfd_handle(), [raw[done:]], source.get_offset() + done)
+            if not count:
+                raise CheckFailed(f"{item.name}: incomplete records")
+            done += count
+    elif layout.get_layout() == h5py.h5d.CHUNKED:
+        filters = {layout.get_filter(i)[0] for i in range(layout.get_nfilters())}
+        if filters - {h5py.h5z.FILTER_SHUFFLE, h5py.h5z.FILTER_DEFLATE, h5py.h5z.FILTER_LZF, h5py.h5z.FILTER_FLETCHER32}:
+            return None
+        # h5py converts reference records field by field. An opaque type keeps the bytes between fields.
+        with h5py.File.in_memory() as memory:
+            opaque = h5py.h5t.create(h5py.h5t.OPAQUE, size)
+            records = h5py.Dataset(h5py.h5d.create(memory.id, b"records", opaque, source.get_space(), dcpl=layout))
+            for index in range(source.get_num_chunks()):
+                offset = source.get_chunk_info(index).chunk_offset
+                mask, chunk = source.read_direct_chunk(offset)
+                records.id.write_direct_chunk(offset, chunk, mask)
+            raw = records[...].view(np.uint8)
+    else:
+        return None
+    return raw.reshape(-1, size)[:, gaps].tobytes()
+
+
 def reference_value(ref: h5py.Reference, file: h5py.File, paths: dict[int, dict[int, bytes]],
                     location: str) -> bytes | tuple[bytes, bytes] | None:
     if not ref:
@@ -280,6 +334,8 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                     value = np.asarray(value, dtype=dtype)
                 if isinstance(value, np.ndarray) and value.dtype.hasobject:
                     resolve_references(value, item.file, paths, f"{path}:{item.name}")
+                    if value.dtype.names and (padding := reference_padding(item)):
+                        value = np.asarray(value, dtype=np.dtype(value.dtype, metadata={"record_padding": padding}))
                 arrays[item.name.removeprefix("/")] = value
     for key, value in arrays.items():
         require_finite(np.asarray(value), f"{path}:{key}")
@@ -319,7 +375,10 @@ def has_record_padding(dtype: np.dtype) -> bool:
 
 
 def same_dtype(a: np.dtype, b: np.dtype) -> bool:
-    if a != b or a.metadata != b.metadata:
+    def metadata(dtype):
+        return {k: v for k, v in (dtype.metadata or {}).items() if k != "record_padding"} or None
+
+    if a != b or (a.metadata != b.metadata and metadata(a) != metadata(b)):
         return False
     if a.names:
         return all(same_dtype(a[name], b[name]) for name in a.names)
@@ -345,6 +404,12 @@ def compare_arrays(name: str, a: Mapping[str, ArrayValue], b: Mapping[str, Array
               and (hdf5_dataset or (x.dtype.metadata or {}).get("stored_record"))):
             compare(key, x.view(np.void), y.view(np.void))
         elif x.dtype.names is not None:
+            left, right = ((v.dtype.metadata or {}).get("record_padding") for v in (x, y))
+            if left is not None and right is not None and left != right:
+                def padding(data):
+                    return np.frombuffer(data, f"V{len(data) // x.size}").reshape(x.shape)
+
+                compare(f"{key}.padding", padding(left), padding(right))
             for field in x.dtype.names:
                 compare(f"{key}.{field}", x[field], y[field])
         elif isinstance(h5py.check_vlen_dtype(x.dtype), np.dtype):

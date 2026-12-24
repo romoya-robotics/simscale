@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from contextlib import nullcontext, redirect_stdout
 from functools import partial
 from pathlib import Path
@@ -212,6 +213,38 @@ class ComparisonTest(unittest.TestCase):
                     target.resize((1,))
             with self.assertRaisesRegex(check_common.CheckFailed, key):
                 check_common.read_arrays(path)
+
+    def test_hdf5_reference_record_padding(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "records.hdf5"
+        pair = np.dtype("u1,u2", align=True)
+        dtype = np.dtype([("id", "i1"), ("ref", h5py.ref_dtype), ("pair", pair)], align=True)
+        path.resolve().relative_to(root)
+        with h5py.File(path, "w") as file:
+            ref = file.create_dataset("target", data=[1]).ref
+            records = np.array([(1, ref, (2, 3)), (2, ref, (3, 4))], dtype=dtype)
+            plain = file.create_dataset("plain", data=records)
+            file.create_dataset("rows", data=records, chunks=(1,), compression="gzip")
+            file.flush()
+            offset = plain.id.get_offset() + dtype.itemsize
+        first = check_common.read_arrays(path)
+        self.assertEqual(check_common.compare_arrays(path.name, first, check_common.read_arrays(path)), [])
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            record = stream.read(dtype.itemsize)
+        for index in (1, dtype.fields["pair"][1] + 1):
+            damaged = bytearray(record)
+            damaged[index] ^= 1
+            path.resolve().relative_to(root)
+            with path.open("r+b") as stream:
+                stream.seek(offset)
+                stream.write(damaged)
+            path.resolve().relative_to(root)
+            with h5py.File(path, "r+") as file:
+                file["rows"].id.write_direct_chunk((1,), zlib.compress(damaged))
+            found = check_common.compare_arrays(path.name, first, check_common.read_arrays(path))
+            self.assertEqual([diff.values for diff in found], [1, 1])
+            self.assertTrue(all("[1]" in diff.message for diff in found))
 
     def test_hdf5_array_type_keeps_dataset_dimensions(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
