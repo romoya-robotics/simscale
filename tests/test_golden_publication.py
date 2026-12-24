@@ -125,6 +125,16 @@ class GoldenPublicationTest(unittest.TestCase):
         self.safe(self.repo / "simscale/__init__.py").write_text("changed")
         self.assertIn("simscale/__init__.py", self.assert_refused(launched=False))
 
+    def test_zero_width_records(self):
+        path = self.outputs / "last.npz"
+        for save in (np.savez, np.savez_compressed):
+            for order in ("C", "F"):
+                with self.subTest(save=save.__name__, order=order):
+                    records = np.zeros((4, 2), dtype="V0", order=order)
+                    save(self.safe(path), records=records)
+                    actual = check_common.read_arrays(path)["records"]
+                    self.assertEqual((actual.shape, actual.dtype), (records.shape, records.dtype))
+
     def test_publish_missing_and_existing(self):
         path = self.outputs / "last.npz"
         np.savez_compressed(self.safe(path), **{"value": 12, "value.npy": 17})

@@ -210,7 +210,9 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                     if stream.read(1):
                         raise ValueError(f"{member.filename} contains data after the array")
                     # NumPy does not copy record padding from a stream, so view the stored bytes.
-                    value = np.ndarray(value.shape, value.dtype, data, len(data) - value.nbytes, value.strides)
+                    # Zero-width records have identical strides in both orders.
+                    order = "F" if value.flags.f_contiguous else "C"
+                    value = np.ndarray(value.shape, value.dtype, data, len(data) - value.nbytes, order=order)
                     arrays[member.filename.removesuffix(".npy")] = value
                 save = np.savez_compressed if any(member.compress_type for member in members) else np.savez
             save(rewritten, **arrays)
