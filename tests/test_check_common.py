@@ -46,11 +46,11 @@ class ComparisonTest(unittest.TestCase):
         arrays = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": np.int64(4)}
         self.assertEqual(check_common.compare_arrays("file", arrays, {k: v.copy() for k, v in arrays.items()}), [])
 
-    def test_record_padding_is_ignored(self):
+    def test_npz_record_padding_is_ignored(self):
         sample, gap = np.dtype("i1, f8", align=True), np.dtype({"names": [], "formats": [], "itemsize": 16})
         records = (np.frombuffer(bytes([5, n, *bytes(29), n]), sample) for n in (0, 1))
         x, y = ({"a": r.view([("samples", sample, 2)]), "id": r[["f0"]], "gap": r.view(gap)} for r in records)
-        self.assertEqual([found.message.split(": ")[0] for found in check_common.compare_arrays("file", x, y)], ["file:a.samples.f1[0, 1]"])
+        self.assertEqual([d.message.split(": ")[0] for d in check_common.compare_arrays("file.npz", x, y)], ["file.npz:a.samples.f1[0, 1]"])
 
     def test_each_array_difference_is_reported(self):
         values = np.arange(6, dtype=np.float32).reshape(2, 3)
@@ -72,7 +72,7 @@ class ComparisonTest(unittest.TestCase):
         row_dtype = h5py.vlen_dtype(np.dtype("f8"))
 
         def read(last_row=(2.0, 0.0), record=(7, (1.0, 2.0)), label="joint position",
-                 empty_dtype=row_dtype, unit_dtype=h5py.string_dtype(), shape=(0,)):
+                 empty_dtype=row_dtype, unit_dtype=h5py.string_dtype(), shape=(0,), padding=0):
             path.resolve().relative_to(root)
             with h5py.File(path, "w") as file:
                 rows = file.create_dataset("rows", (3,), dtype=row_dtype)
@@ -80,6 +80,7 @@ class ComparisonTest(unittest.TestCase):
                 rows[2] = last_row
                 step, values = record
                 file["records"] = np.array([(step, np.array(values))], dtype=[("id", "i4"), ("values", row_dtype)])
+                file["padded"] = np.frombuffer(bytes([0, padding, 0, 0]), dtype=np.dtype("i1,i2", align=True))
                 file.create_dataset("labels", data=[label], dtype=h5py.string_dtype())
                 file.create_dataset("empty", shape, dtype=empty_dtype)
                 file.create_dataset("unit", data="rad", dtype=unit_dtype)
@@ -88,8 +89,7 @@ class ComparisonTest(unittest.TestCase):
         def record_type(state):
             return {"empty_dtype": [("id", "i4"), ("state", state), ("step", "i4")]}
 
-        with self.subTest(case="independent reads"):
-            self.assertEqual(check_common.compare_arrays(path.name, read(), check_common.read_arrays(path)), [])
+        self.assertEqual(check_common.compare_arrays(path.name, read(), check_common.read_arrays(path)), [])
         self.assertEqual(len(check_common.compare_arrays(path.name, read(), read(shape=None))), 1)
         idle, run = (h5py.enum_dtype({"IDLE": i, "RUN": 1 - i}, basetype="i4") for i in (0, 1))
         cases = [("rows", {}, {"last_row": (2.0, -0.0)}),
@@ -97,6 +97,7 @@ class ComparisonTest(unittest.TestCase):
                  ("rows", {}, {"last_row": (2.0,)}),
                  ("records", {}, {"record": (8, (1.0, 2.0))}),
                  ("records", {}, {"record": (7, (1.0, 3.0))}),
+                 ("padded", {}, {"padding": 1}),
                  ("labels", {}, {"label": "joint velocity"}),
                  ("unit", {}, {"unit_dtype": h5py.string_dtype("ascii")}),
                  ("empty", {}, {"empty_dtype": h5py.vlen_dtype(np.dtype("f4"))}),
@@ -110,8 +111,7 @@ class ComparisonTest(unittest.TestCase):
                     found = check_common.compare_arrays(path.name, read(shape=shape, **before), read(shape=shape, **after))
                     self.assertEqual(len(found), 1, found)
                     self.assertIn(key, found[0].message)
-        found = check_common.compare_arrays(path.name, read(), read(record=(8, (1.0, 3.0))))
-        self.assertEqual(len(found), 2, found)
+        self.assertEqual(len(check_common.compare_arrays(path.name, read(), read(record=(8, (1.0, 3.0))))), 2)
 
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:

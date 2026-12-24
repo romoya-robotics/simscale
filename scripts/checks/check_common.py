@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden"
 GOLDEN_CODE_COMMIT = "2daf695eba9ef1acfecf78ce163b55fe9bef2729"
 GOLDEN_GIT = ("git", "--no-replace-objects")
+ArrayValue = np.ndarray | np.generic | h5py.Empty
 
 
 class CheckFailed(Exception):
@@ -224,13 +225,10 @@ def same_dtype(a: np.dtype, b: np.dtype) -> bool:
     return not isinstance(left, np.dtype) or same_dtype(left, right)
 
 
-ArrayValue = np.ndarray | np.generic | h5py.Empty
-
-
 def compare_arrays(name: str, a: Mapping[str, ArrayValue], b: Mapping[str, ArrayValue]) -> list[Difference]:
     found = [Difference(f"{name}: key {key} is in only one file") for key in sorted(a.keys() ^ b.keys())]
 
-    def compare(key: str, x: np.ndarray | h5py.Empty, y: np.ndarray | h5py.Empty) -> None:
+    def compare(key: str, x: np.ndarray | h5py.Empty, y: np.ndarray | h5py.Empty, *, hdf5_dataset: bool = False) -> None:
         changed = None
         if x.shape != y.shape or x.dtype != y.dtype:
             found.append(Difference(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}"))
@@ -238,6 +236,8 @@ def compare_arrays(name: str, a: Mapping[str, ArrayValue], b: Mapping[str, Array
             found.append(Difference(f"{name}:{key}: data type metadata differs"))
         elif x.shape is None:
             return
+        elif hdf5_dataset and x.dtype.names is not None and not x.dtype.hasobject:
+            compare(key, x.view(np.void), y.view(np.void))
         elif x.dtype.names is not None:
             for field in x.dtype.names:
                 compare(f"{key}.{field}", x[field], y[field])
@@ -256,7 +256,7 @@ def compare_arrays(name: str, a: Mapping[str, ArrayValue], b: Mapping[str, Array
 
     for key in sorted(a.keys() & b.keys()):
         x, y = (v if isinstance(v, h5py.Empty) else np.asarray(v) for v in (a[key], b[key]))
-        compare(key, x, y)
+        compare(key, x, y, hdf5_dataset=not name.endswith(".npz"))
     return found
 
 
