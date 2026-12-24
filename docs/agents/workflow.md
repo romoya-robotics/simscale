@@ -5,13 +5,12 @@
 The rules are `AGENTS.md` and `docs/agents/`. Their text can differ between `origin/main`, a branch, a checkout, and your context. Follow one version:
 
 - In the main session, when `origin/main` has the rules, follow the version there. After each fetch that moves `origin/main`, read it again.
-  - If the fetch leaves `AGENTS.md` and `docs/agents/` unchanged, keep your rules commit.
-  - At session start and after each rules change, check the rules commit of each active subagent except scenario runs.
-  - If its commit differs from yours or is unknown, take over its pending and future code reviews.
-    - Include reviews it requests. Leave completed reviews and unrelated work alone.
-    - End its assignment for work that needs those reviews. Preserve its edits.
+  - At session start and after each such fetch, check the rules of each active subagent except scenario runs.
+  - Compare `AGENTS.md` and `docs/agents/` at both commits. If both match, keep the assignment and its original rules commit.
+  - If the rules differ or you cannot verify them, end the old assignment. Tell the subagent to stop.
     - Even if you cannot reach it, reject further results from that assignment.
-    - Resume that work under your rules commit. Repeat pending reviews as `docs/agents/review.md` specifies.
+    - Preserve its edits. Resume unfinished work under your rules without sharing writable files with the old subagent.
+    - Keep reviews accepted before the handoff. Under your rules, repeat any other required code review the subagent performed or requested.
 - In the main session, while `origin/main` has no rules, follow the version in your checkout. Before you start a subagent, commit that version and push its branch. Start no task until the rules and `docs/tasks/_template/` are on `origin/main`.
 - When `origin` has no `main` branch, ask the human to create it.
 - In a subagent other than a scenario run, follow the version at the commit that your brief names. Read it from that commit, not from your files or your context. Do not switch to a newer version when `origin/main` moves.
