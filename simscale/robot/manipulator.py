@@ -55,17 +55,18 @@ class GripperSpec:
     def closure(self, position_m: float | Tensor) -> float | Tensor:
         if isinstance(position_m, (float, int)):
             return (float(position_m) - self.open_m) / (self.closed_m - self.open_m)
-        import torch
         if not position_m.is_floating_point() and not position_m.is_complex():
             position_m = position_m.double()
-        start_m, end_m = torch.tensor([self.open_m, self.closed_m], dtype=position_m.real.dtype, device="cpu")
+        start_m, end_m = position_m.real.new_tensor([self.open_m, self.closed_m], device="cpu")
         travel_m = (end_m - start_m).item()
         if not np.isfinite(travel_m) or travel_m == 0:
             raise ValueError(f"Invalid {position_m.dtype} travel from {self.open_m} to {self.closed_m} m")
-        delta_m = position_m - start_m.item()
-        components = torch.view_as_real(delta_m) if delta_m.is_complex() else delta_m
-        closure = components / components.new_tensor(travel_m)
-        return torch.view_as_complex(closure) if delta_m.is_complex() else closure
+        closure = position_m - start_m.item()
+        divisor_m = closure.real.new_tensor(travel_m)
+        closure.real.div_(divisor_m)
+        if closure.is_complex():
+            closure.imag.div_(divisor_m)
+        return closure
 
     def opens(self, previous_m: float | Tensor, command_m: float | Tensor, margin_m: float) -> bool | Tensor:
         if self._increasing_closes:
