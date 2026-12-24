@@ -203,8 +203,7 @@ def check_zip_member(file: BinaryIO, member: ZipInfo) -> None:
     flags, method, crc, packed, size, name_len, extra_len = struct.unpack("<6xHH4xIIIHH", file.read(30))
     if member.volume != 0 or (flags, method) != (member.flag_bits, member.compress_type):
         raise ValueError(f"inconsistent disk, flags or compression for {member.filename}")
-    zip64 = size == packed == 0xFFFFFFFF
-    if zip64:
+    if zip64 := size == packed == 0xFFFFFFFF:
         file.seek(name_len, os.SEEK_CUR)
         extra = memoryview(file.read(extra_len))
         while len(extra) >= 4:
@@ -243,16 +242,17 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                 end = data.zip.fp.read(22)
                 if start != 0 or (end[:4], end[20:]) != (b"PK\5\6", len(data.zip.comment).to_bytes(2, "little")):
                     raise ValueError("found data outside the archive")
-                disk, directory_disk, on_disk, total = struct.unpack_from("<4H", end, 4)
-                sentinels = ()
-                if locator.startswith(b"PK\6\7"):
-                    # ZIP64 stores disk numbers and counts at byte 16 of the record named by the 20-byte locator.
-                    data.zip.fp.seek(int.from_bytes(locator[8:16], "little") + 16)
-                    if data.zip.fp.read(24) != struct.pack("<IIQQ", 0, 0, len(members), len(members)):
-                        raise ValueError(f"expected one ZIP64 disk with {len(members)} members")
-                    sentinels = (0xFFFF,)
-                if {disk, directory_disk} - {0, *sentinels} or {on_disk, total} - {len(members), *sentinels}:
-                    raise ValueError(f"expected one ZIP disk with {len(members)} members")
+                zip64 = locator.startswith(b"PK\6\7")
+                directory_end = int.from_bytes(locator[8:16], "little") if zip64 else end_offset
+                expected = (0, 0, len(members), len(members), directory_end - data.zip.start_dir, data.zip.start_dir)
+                if zip64:
+                    data.zip.fp.seek(directory_end)
+                    record = struct.unpack("<4sQ4xII4Q", data.zip.fp.read(56))
+                    if record != (b"PK\6\6", end_offset - directory_end - 32, *expected) or locator[16:] != b"\1\0\0\0":
+                        raise ValueError("inconsistent ZIP64 directory")
+                for value, actual, marker in zip(struct.unpack_from("<4HII", end, 4), expected, (0xFFFF,) * 4 + (0xFFFFFFFF,) * 2):
+                    if value != actual and not (zip64 and value == marker):
+                        raise ValueError("inconsistent ZIP directory")
                 for member in members:
                     key = member.filename.removesuffix(".npy")
                     if key in arrays:

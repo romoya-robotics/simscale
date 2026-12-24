@@ -257,7 +257,7 @@ class GoldenPublicationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(snapshot(self.golden), snapshot(self.outputs))
         directory = contents.index(b"PK\x01\x02")
-        for offset in (14, 44, 52, counts - 8, counts - 4, counts, counts + 8, directory + 20, directory + 34):
+        for offset in (14, 44, 52, counts - 8, counts - 4, counts, counts + 8, directory + 20, directory + 34, -10, -6):
             with self.subTest(offset=offset):
                 damaged = contents.copy()
                 damaged[offset] = (damaged[offset] - 1) % 256
