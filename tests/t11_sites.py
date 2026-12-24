@@ -59,6 +59,22 @@ def _position(token: tokenize.TokenInfo) -> tuple[int, int]:
     return line, len(token.line[:offset].encode())
 
 
+def _import_sites(path: str, source: str, node: ast.Import | ast.ImportFrom) -> Iterator[Site]:
+    """An alias node omits the position of each part of its name."""
+    dotted = isinstance(node, ast.Import)
+    for alias in node.names:
+        parts = alias.name.split(".")
+        if dotted and alias.asname is None or ARM_ATTRIBUTES.isdisjoint(parts):
+            continue
+        segment = StringIO(ast.get_source_segment(source, alias), newline=None)
+        names = (t for t in tokenize.generate_tokens(segment.readline) if t.type == tokenize.NAME)
+        for index, (part, token) in enumerate(zip(parts, names)):
+            if part in ARM_ATTRIBUTES and (index > 0 or not dotted):
+                line, column = _position(token)
+                column += alias.col_offset if line == 1 else 0
+                yield Site(path, alias.lineno + line - 1, column, token.string, Reason.ATTRIBUTE)
+
+
 def _pattern_sites(path: str, source: str, values: set[tuple[int, int]]) -> Iterator[Site]:
     """MatchClass omits keyword positions. The keyword precedes the last '=' before its value."""
     tokens = tokenize.generate_tokens(StringIO(source, newline=None).readline)
@@ -81,6 +97,9 @@ def sites(
     hits = []
     arm_patterns = set()
     for node in nodes:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            hits.extend(_import_sites(path, source, node))
+            continue
         if isinstance(node, ast.MatchClass):
             for name, pattern in zip(node.kwd_attrs, node.kwd_patterns, strict=True):
                 if name in ARM_ATTRIBUTES:

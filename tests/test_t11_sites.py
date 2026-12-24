@@ -127,6 +127,29 @@ class SiteTest(unittest.TestCase):
         for source in ('"joint1½"', '"½joint1"', '"joint10/joint1"'):
             self.assertEqual(scan(SCRIPT, source), (Site(SCRIPT, 1, 0, source, Reason.NAME),))
 
+    def test_from_import_reads_attributes(self):
+        self.assertEqual(scan(SCRIPT, "from robot import left_arm"), (Site(SCRIPT, 1, 18, "left_arm", Reason.ATTRIBUTE),))
+        self.assertEqual(scan(SCRIPT, "from robot import left_arm as l, right_arm"), (
+            Site(SCRIPT, 1, 18, "left_arm", Reason.ATTRIBUTE), Site(SCRIPT, 1, 33, "right_arm", Reason.ATTRIBUTE),
+        ))
+        self.assertEqual(scan(SCRIPT, "from robot import other as left_arm\nimport right_arm"), ())
+        name = "\N{FULLWIDTH LATIN SMALL LETTER L}eft_arm"
+        source = f"from robot import ({name}\\\n as l, right_arm# comment\n as r)"
+        self.assertEqual(scan(SCRIPT, source), (
+            Site(SCRIPT, 1, 19, name, Reason.ATTRIBUTE), Site(SCRIPT, 2, 7, "right_arm", Reason.ATTRIBUTE),
+        ))
+
+    def test_aliased_dotted_import_reads_attributes(self):
+        name = "\N{FULLWIDTH LATIN SMALL LETTER L}eft_arm"
+        for newline in ("\n", "\r", "\r\n"):
+            self.assertEqual(scan(SCRIPT, f"import Ω.{name}.\\{newline} Ω.right_arm as r"), (
+                Site(SCRIPT, 1, 10, name, Reason.ATTRIBUTE), Site(SCRIPT, 2, 4, "right_arm", Reason.ATTRIBUTE),
+            ))
+        self.assertEqual(scan(SCRIPT, "import left_arm.other as right_arm, robot.left_arm"), ())
+        self.assertEqual(scan(SCRIPT, "import robot.left_arm, robot.right_arm as arm"), (
+            Site(SCRIPT, 1, 29, "right_arm", Reason.ATTRIBUTE),
+        ))
+
     def test_class_patterns_read_attributes(self):
         source = (
             "match robot:\n"
