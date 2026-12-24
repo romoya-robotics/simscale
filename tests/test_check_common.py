@@ -64,6 +64,7 @@ class ComparisonTest(unittest.TestCase):
                 found = check_common.compare_arrays("file", {"a": values, "joint_targets": values}, {"a": values, **changed})
                 self.assertEqual(len(found), 1, found)
                 self.assertIn("joint_targets", found[0].message)
+        self.assertEqual(len(check_common.compare_arrays("file", {"a": np.bytes_("x")}, {"a": np.bytes_("y")})), 1)
 
     def test_variable_length_hdf5_values(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -71,7 +72,7 @@ class ComparisonTest(unittest.TestCase):
         row_dtype = h5py.vlen_dtype(np.dtype("f8"))
 
         def read(last_row=(2.0, 0.0), record=(7, (1.0, 2.0)), label="joint position",
-                 empty_dtype=row_dtype, unit_dtype=h5py.string_dtype()):
+                 empty_dtype=row_dtype, unit_dtype=h5py.string_dtype(), shape=(0,)):
             path.resolve().relative_to(root)
             with h5py.File(path, "w") as file:
                 rows = file.create_dataset("rows", (3,), dtype=row_dtype)
@@ -80,18 +81,17 @@ class ComparisonTest(unittest.TestCase):
                 step, values = record
                 file["records"] = np.array([(step, np.array(values))], dtype=[("id", "i4"), ("values", row_dtype)])
                 file.create_dataset("labels", data=[label], dtype=h5py.string_dtype())
-                file.create_dataset("empty", (0,), dtype=empty_dtype)
+                file.create_dataset("empty", shape, dtype=empty_dtype)
                 file.create_dataset("unit", data="rad", dtype=unit_dtype)
             return check_common.read_arrays(path)
-
-        def enum(idle):
-            return h5py.enum_dtype({"IDLE": idle, "RUN": 1 - idle}, basetype="i4")
 
         def record_type(state):
             return {"empty_dtype": [("id", "i4"), ("state", state), ("step", "i4")]}
 
         with self.subTest(case="independent reads"):
             self.assertEqual(check_common.compare_arrays(path.name, read(), check_common.read_arrays(path)), [])
+        self.assertEqual(len(check_common.compare_arrays(path.name, read(), read(shape=None))), 1)
+        idle, run = (h5py.enum_dtype({"IDLE": i, "RUN": 1 - i}, basetype="i4") for i in (0, 1))
         cases = [("rows", {}, {"last_row": (2.0, -0.0)}),
                  ("rows", {}, {"last_row": (2.0, 3.0)}),
                  ("rows", {}, {"last_row": (2.0,)}),
@@ -100,14 +100,16 @@ class ComparisonTest(unittest.TestCase):
                  ("labels", {}, {"label": "joint velocity"}),
                  ("unit", {}, {"unit_dtype": h5py.string_dtype("ascii")}),
                  ("empty", {}, {"empty_dtype": h5py.vlen_dtype(np.dtype("f4"))}),
-                 ("empty", {"empty_dtype": h5py.vlen_dtype(enum(0))}, {"empty_dtype": h5py.vlen_dtype(enum(1))}),
-                 ("empty", record_type(enum(0)), record_type(enum(1))),
-                 ("empty", record_type((enum(0), 2)), record_type((enum(1), 2)))]
+                 ("empty", {"empty_dtype": h5py.string_dtype("ascii", 8)}, {"empty_dtype": h5py.string_dtype("utf-8", 8)}),
+                 ("empty", {"empty_dtype": h5py.vlen_dtype(idle)}, {"empty_dtype": h5py.vlen_dtype(run)}),
+                 ("empty", record_type(idle), record_type(run)),
+                 ("empty", record_type((idle, 2)), record_type((run, 2)))]
         for key, before, after in cases:
-            with self.subTest(key=key, after=after):
-                found = check_common.compare_arrays(path.name, read(**before), read(**after))
-                self.assertEqual(len(found), 1, found)
-                self.assertIn(key, found[0].message)
+            for shape in ((0,), None):
+                with self.subTest(key=key, after=after, shape=shape):
+                    found = check_common.compare_arrays(path.name, read(shape=shape, **before), read(shape=shape, **after))
+                    self.assertEqual(len(found), 1, found)
+                    self.assertIn(key, found[0].message)
         found = check_common.compare_arrays(path.name, read(), read(record=(8, (1.0, 3.0))))
         self.assertEqual(len(found), 2, found)
 

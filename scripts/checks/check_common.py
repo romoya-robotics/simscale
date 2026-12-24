@@ -10,7 +10,7 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import InitVar, dataclass, fields
 from functools import partial
@@ -224,33 +224,39 @@ def same_dtype(a: np.dtype, b: np.dtype) -> bool:
     return not isinstance(left, np.dtype) or same_dtype(left, right)
 
 
-def array_differences(location: str, x: np.ndarray, y: np.ndarray) -> Iterator[Difference]:
-    if x.shape != y.shape or x.dtype != y.dtype:
-        yield Difference(f"{location}: {x.dtype}{x.shape} != {y.dtype}{y.shape}")
-    elif not same_dtype(x.dtype, y.dtype):
-        yield Difference(f"{location}: data type metadata differs")
-    elif x.dtype.names is not None:
-        for field in x.dtype.names:
-            yield from array_differences(f"{location}.{field}", x[field], y[field])
-    elif isinstance(h5py.check_vlen_dtype(x.dtype), np.dtype):
-        for index in np.ndindex(x.shape):
-            yield from array_differences(f"{location}{list(index)}", x[index], y[index])
-    elif x.dtype.hasobject or (left := x.tobytes()) != (right := y.tobytes()):
-        if x.dtype.hasobject:
+ArrayValue = np.ndarray | np.generic | h5py.Empty
+
+
+def compare_arrays(name: str, a: Mapping[str, ArrayValue], b: Mapping[str, ArrayValue]) -> list[Difference]:
+    found = [Difference(f"{name}: key {key} is in only one file") for key in sorted(a.keys() ^ b.keys())]
+
+    def compare(key: str, x: np.ndarray | h5py.Empty, y: np.ndarray | h5py.Empty) -> None:
+        changed = None
+        if x.shape != y.shape or x.dtype != y.dtype:
+            found.append(Difference(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}"))
+        elif not same_dtype(x.dtype, y.dtype):
+            found.append(Difference(f"{name}:{key}: data type metadata differs"))
+        elif x.shape is None:
+            return
+        elif x.dtype.names is not None:
+            for field in x.dtype.names:
+                compare(f"{key}.{field}", x[field], y[field])
+        elif isinstance(h5py.check_vlen_dtype(x.dtype), np.dtype):
+            for index in np.ndindex(x.shape):
+                compare(f"{key}{list(index)}", x[index], y[index])
+        elif x.dtype.hasobject:
             changed = x != y
-        else:
+        elif (left := x.tobytes()) != (right := y.tobytes()):
             x_bytes, y_bytes = (np.frombuffer(data, np.uint8).reshape(x.size, -1) for data in (left, right))
             changed = (x_bytes != y_bytes).any(axis=1)
-        if changed.any():
+        if changed is not None and changed.any():
             index = np.unravel_index(changed.argmax(), x.shape)
-            message = f"{location}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"
-            yield Difference(message, np.count_nonzero(changed))
+            message = f"{name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"
+            found.append(Difference(message, np.count_nonzero(changed)))
 
-
-def compare_arrays(name: str, a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> list[Difference]:
-    found = [Difference(f"{name}: key {key} is in only one file") for key in sorted(a.keys() ^ b.keys())]
     for key in sorted(a.keys() & b.keys()):
-        found.extend(array_differences(f"{name}:{key}", np.asarray(a[key]), np.asarray(b[key])))
+        x, y = (v if isinstance(v, h5py.Empty) else np.asarray(v) for v in (a[key], b[key]))
+        compare(key, x, y)
     return found
 
 
