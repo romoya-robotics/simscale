@@ -89,6 +89,4 @@ class GripperSpec:
         return (measured_m - extra_m).clamp(min=self.closed_m)
 
     def past_limit(self, command_m: Tensor, limit_m: Tensor) -> Tensor:
-        if self._increasing_closes:
-            return command_m > limit_m
-        return command_m < limit_m
+        return command_m > limit_m if self._increasing_closes else command_m < limit_m

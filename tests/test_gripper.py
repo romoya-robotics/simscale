@@ -59,6 +59,9 @@ class GripperTest(unittest.TestCase):
                          {"left_finger": -0.03, "right_finger": None})
         self.assertEqual(positions["right_finger"], -0.03)
         self.assertEqual(migrate_robot_config(migrated), migrated)
+        positions["right_finger"] = False
+        with self.assertRaisesRegex(ValueError, "False"):
+            migrate_robot_config({**saved, "_gripper_defaults_m": (None, 0.0)})
 
     def test_invalid_finger_defaults(self):
         for value in (None, (0.0,), (None, (0.0,)), ("bad", None), (None, (False, None)), (None, float("nan"))):

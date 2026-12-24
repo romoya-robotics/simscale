@@ -54,7 +54,7 @@ def gripper_defaults_m(value: object) -> tuple[_FingerPair, _FingerPair]:
 def pending_joint_positions(positions: dict, prior_m: _FingerPair) -> dict:
     pending = dict(positions.items())
     for joint, open_m in zip(("left_finger", "right_finger"), prior_m, strict=True):
-        if open_m is not None and pending.get(joint) == open_m:
+        if (value := pending.get(joint)) is not None and gripper_endpoint_m(value) == open_m:
             pending[joint] = None
     return pending
 
