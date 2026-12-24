@@ -7,14 +7,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
+from types import MappingProxyType
 from unittest.mock import patch
 
 import numpy as np
 
 from test_script_cli import PRODUCTION, ROOT, offline
-
 
 NAMES = ("first.npz", "new.npz", "second.npz", "another.npz", "last.npz")
 ORIGINALS = NAMES[::2]
@@ -55,7 +56,7 @@ def files(directory):
             raise AssertionError(f"Unexpected symbolic link: {path}")
         if path.is_file():
             contents[path.name] = path.read_bytes()
-    return contents
+    return MappingProxyType(contents)
 
 
 def modes(directory):
@@ -168,8 +169,27 @@ def probe():
                     print("refused", write)
 
 
+@dataclass(frozen=True)
+class Publication:
+    stdout: str
+    stderr: str
+    before: MappingProxyType[str, bytes]
+    expected: MappingProxyType[str, bytes]
+    after: MappingProxyType[str, bytes]
+    entries: frozenset[str]
+    pending: Path
+    backups: tuple[bytes, ...]
+
+
 class GoldenRollbackTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.publications = {}
+        cls.addClassCleanup(cls.publications.clear)
+
     def publish(self, scenario):
+        if scenario in self.publications:
+            return self.publications[scenario]
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=ROOT))).resolve()
 
         def safe(path):
@@ -183,7 +203,7 @@ class GoldenRollbackTest(unittest.TestCase):
         subprocess.run(["git", "checkout", "-q", "--detach", PRODUCTION], cwd=safe(repo), env=env, check=True)
         checks = repo / "scripts/checks"
         self.golden = checks / "data/golden"
-        self.pending = self.golden / ".pending"
+        pending = self.golden / ".pending"
         safe(self.golden).mkdir(parents=True)
         shutil.copyfile(ROOT / "scripts/checks/check_common.py", safe(checks / "check_common.py"))
         safe(checks / "worker.py").write_text(WORKER)
@@ -196,9 +216,7 @@ class GoldenRollbackTest(unittest.TestCase):
         safe(self.golden / NAMES[0]).chmod(0o700)
         if scenario is Scenario.DENY_DESTINATION:
             safe(self.golden / NAMES[-1]).chmod(0o444)
-        self.before = files(self.golden)
-        self.modes = modes(self.golden)
-        self.expected = files(outputs)
+        before, original_modes, expected = files(self.golden), modes(self.golden), files(outputs)
         result = subprocess.run([sys.executable, __file__, scenario.name, "--write-golden"],
                                 cwd=safe(repo), env=env, text=True, capture_output=True)
         self.assertIn("worker scripts/checks/check_common.py", result.stdout, result.stderr)
@@ -206,13 +224,10 @@ class GoldenRollbackTest(unittest.TestCase):
         success = scenario in (Scenario.PUBLISH, Scenario.REVERT)
         self.assertEqual(result.returncode == 0, success, result.stderr)
         replaced = [line.split()[1] for line in result.stdout.splitlines() if line.startswith("published ")]
-        expected = NAMES
-        if scenario is Scenario.DENY_DESTINATION:
-            expected = ()
-        elif scenario in FAILED_REPLACEMENTS:
-            expected = NAMES[:-1]
-        self.assertEqual(replaced, list(expected), result.stderr)
+        order = NAMES[:-1] if scenario in FAILED_REPLACEMENTS else NAMES
+        self.assertEqual(replaced, [] if scenario is Scenario.DENY_DESTINATION else list(order), result.stderr)
         if scenario in (Scenario.EDIT, Scenario.FAIL_REPLACEMENT):
+            self.assertEqual(modes(self.golden), original_modes)
             rolled_back = [line.removeprefix("rolled back ") for line in result.stdout.splitlines()
                            if line.startswith("rolled back ")]
             self.assertEqual(rolled_back, replaced[::-1], result.stderr)
@@ -220,66 +235,65 @@ class GoldenRollbackTest(unittest.TestCase):
             self.assertIn("refused False", result.stdout)
             self.assertIn("refused True", result.stdout)
         else:
-            self.assertFalse(self.pending.exists())
-        return result
+            self.assertFalse(pending.exists())
+        entries = frozenset(path.name for path in self.golden.iterdir())
+        backups = tuple(files(pending).values()) if pending.exists() else ()
+        self.publications[scenario] = Publication(result.stdout, result.stderr, before, expected,
+                                                  files(self.golden), entries, pending, backups)
+        return self.publications[scenario]
 
     def test_change_after_replace(self):
         result = self.publish(Scenario.EDIT)
         self.assertIn("simscale/__init__.py", result.stderr)
         self.assertIn("removed while locked", result.stdout)
-        self.assertEqual(files(self.golden), self.before)
-        self.assertEqual(modes(self.golden), self.modes)
+        self.assertEqual(result.after, result.before)
 
     def test_reverted_edit(self):
         result = self.publish(Scenario.REVERT)
         self.assertIn("reverted", result.stdout)
-        self.assertEqual(files(self.golden), self.expected)
+        self.assertEqual(result.after, result.expected)
 
     def test_restore_replaced_files(self):
         result = self.publish(Scenario.FAIL_REPLACEMENT)
         self.assertIn("injected replacement failure", result.stderr)
-        self.assertEqual(files(self.golden), self.before)
-        self.assertEqual(modes(self.golden), self.modes)
+        self.assertEqual(result.after, result.before)
 
     def test_remove_new_files(self):
         for scenario in (Scenario.FAIL_REPLACEMENT, Scenario.EDIT):
             with self.subTest(scenario=scenario):
-                self.publish(scenario)
-                self.assertEqual(set(self.golden.iterdir()), {self.golden / name for name in ORIGINALS})
+                self.assertEqual(self.publish(scenario).entries, set(ORIGINALS))
 
     def test_failed_rollback(self):
         result = self.publish(Scenario.FAIL_ROLLBACK)
         self.assertIn("injected rollback failure", result.stderr)
-        self.assertIn(str(self.pending), result.stderr)
-        backups = files(self.pending).values()
+        self.assertIn(str(result.pending), result.stderr)
         for name in ORIGINALS:
-            self.assertIn(self.before[name], backups)
+            self.assertIn(result.before[name], result.backups)
 
     def test_failed_rollback_removal(self):
         result = self.publish(Scenario.FAIL_REMOVAL)
         self.assertIn("injected removal failure", result.stderr)
-        self.assertIn(str(self.pending), result.stderr)
-        saved, backups = files(self.golden), files(self.pending).values()
-        self.assertIn(self.before[NAMES[-1]], backups)
+        self.assertIn(str(result.pending), result.stderr)
+        self.assertIn(result.before[NAMES[-1]], result.backups)
         for name in ORIGINALS[:-1]:
-            self.assertTrue(saved[name] == self.before[name] or self.before[name] in backups, name)
+            self.assertTrue(result.after[name] == result.before[name] or result.before[name] in result.backups, name)
 
     def test_backups_before_replace(self):
         result = self.publish(Scenario.PUBLISH)
         self.assertIn("backups ready", result.stdout)
-        self.assertEqual(files(self.golden), self.expected)
+        self.assertEqual(result.after, result.expected)
 
     def test_remove_own_pending(self):
         for scenario in (Scenario.PUBLISH, Scenario.DENY_DESTINATION, Scenario.FAIL_REPLACEMENT):
             with self.subTest(scenario=scenario):
                 result = self.publish(scenario)
                 self.assertIn("removed while locked", result.stdout)
-                self.assertEqual(files(self.golden), self.expected if scenario is Scenario.PUBLISH else self.before)
+                self.assertEqual(result.after, result.expected if scenario is Scenario.PUBLISH else result.before)
 
     def test_failed_pending_removal(self):
         result = self.publish(Scenario.FAIL_CLEANUP)
         self.assertIn("injected cleanup failure", result.stderr)
-        self.assertEqual(files(self.golden), self.expected)
+        self.assertEqual(result.after, result.expected)
 
 
 if __name__ == "__main__":
