@@ -44,6 +44,9 @@ simscale = [
     "evaluation/programs/data/*.npz",
 ]
 
+[tool.ruff.lint]
+extend-select = ["E402", "PLC0415"]
+
 [tool.uv]
 required-version = ">=0.12.21"
 # The Hub CLI uses Click's Context with Typer. Typer 0.26 vendored Click,

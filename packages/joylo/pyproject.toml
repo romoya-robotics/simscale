@@ -25,6 +25,9 @@ dependencies = [
 [tool.setuptools.packages.find]
 include = ["joylo", "joylo.*"]
 
+[tool.ruff.lint]
+extend-select = ["E402", "PLC0415"]
+
 [tool.uv]
 python-preference = "only-managed"
 
