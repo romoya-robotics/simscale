@@ -2,6 +2,7 @@ import argparse
 import enum
 import fcntl
 import json
+import math
 import os
 import shutil
 import site
@@ -21,6 +22,7 @@ from zlib import error as ZlibError
 
 import h5py
 import numpy as np
+from numpy.lib._format_impl import _read_array_header
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden"
@@ -188,9 +190,6 @@ def require_finite(values: np.ndarray, location: str) -> None:
     if values.dtype.names:
         for name in values.dtype.names:
             require_finite(values[name], f"{location}.{name}")
-    elif isinstance(h5py.check_vlen_dtype(values.dtype), np.dtype):
-        for row in values.flat:
-            require_finite(row, location)
     elif values.dtype.kind in "fc" and not (finite := np.isfinite(values)).all():
         raise CheckFailed(f"{location} contains a nonfinite value: {values[~finite][0]}")
 
@@ -215,25 +214,51 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                     if key in arrays:
                         raise ValueError(f"duplicate array {key!r}")
                     with data.zip.open(member) as stream:
-                        arrays[key] = np.lib.format.read_array(stream, allow_pickle=False)
+                        # NumPy has no public header reader for NPY 3.0. Its array reader skips record padding.
+                        shape, fortran, dtype = _read_array_header(stream, np.lib.format.read_magic(stream))
+                        if dtype.hasobject:
+                            raise ValueError(f"{member.filename} contains object references")
+                        if any(length < 0 for length in shape):
+                            raise ValueError(f"{member.filename} has invalid shape {shape}")
+                        size = math.prod(shape) * dtype.itemsize
+                        if size > member.file_size - stream.tell():
+                            raise ValueError(f"{member.filename} contains an incomplete array")
+                        raw = np.empty(size, dtype=np.uint8)
+                        chunk_size = 1 << 20
+                        for start in range(0, size, chunk_size):
+                            chunk = raw[start:start + chunk_size]
+                            if stream.readinto(chunk) != chunk.size:
+                                raise ValueError(f"{member.filename} contains an incomplete array")
+                        arrays[key] = np.ndarray(shape, dtype, raw, order="F" if fortran else "C")
                         if stream.read(1):
                             raise ValueError(f"{member.filename} contains data after the array")
         except (EOFError, ValueError, TokenError, BadZipFile, ZlibError) as error:
             raise CheckFailed(f"{path}: expected an NPZ archive: {error}") from error
     else:
+        arrays = {}
         with h5py.File(path, "r") as file:
-            arrays = {item.name.removeprefix("/"): item[()] for item in datasets(file)}
+            for item in datasets(file):
+                if item.shape is None or item.external or item.is_virtual:
+                    raise CheckFailed(f"{path}:{item.name}: expected data stored in this file")
+                value = item[...]
+                # h5py hides details such as the text encoding in metadata that NumPy ignores in comparisons.
+                if h5py.h5t.py_create(np.lib.format.drop_metadata(value.dtype)) != item.id.get_type():
+                    raise CheckFailed(f"{path}:{item.name}: the stored type is not exactly {value.dtype}")
+                arrays[item.name.removeprefix("/")] = value
     for key, value in arrays.items():
-        require_finite(np.asarray(value), f"{path}:{key}")
+        require_finite(value, f"{path}:{key}")
     return arrays
 
 
 def datasets(group: h5py.Group):
-    for item in group.values():
+    for name in group:
+        item = group[name] if isinstance(group.get(name, getlink=True), h5py.HardLink) else None
         if isinstance(item, h5py.Dataset):
             yield item
-        else:
+        elif isinstance(item, h5py.Group):
             yield from datasets(item)
+        else:
+            raise CheckFailed(f"{group.file.filename}:{group.name}: {name} is not a stored dataset or group")
 
 
 @dataclass(frozen=True)
@@ -252,9 +277,12 @@ def compare_arrays(name: str, a: dict[str, np.ndarray], b: dict[str, np.ndarray]
         x, y = np.asarray(a[key]), np.asarray(b[key])
         if x.shape != y.shape or x.dtype != y.dtype:
             found.append(Difference(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}"))
-        elif x.tobytes() != y.tobytes():
-            x_bytes, y_bytes = (np.frombuffer(v.tobytes(), np.uint8).reshape(v.size, -1) for v in (x, y))
-            changed = (x_bytes != y_bytes).any(axis=1)
+            continue
+        if x.dtype.hasobject:
+            raise CheckFailed(f"{name}:{key}: cannot compare records containing object references")
+        # NumPy ignores padding when it compares records, so view each value as plain bytes.
+        raw = f"V{x.itemsize}"
+        if (changed := x.view(raw) != y.view(raw)).any():
             index = np.unravel_index(changed.argmax(), x.shape)
             message = f"{name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"
             found.append(Difference(message, np.count_nonzero(changed)))

@@ -46,6 +46,14 @@ class ComparisonTest(unittest.TestCase):
         arrays = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": np.int64(4)}
         self.assertEqual(check_common.compare_arrays("file", arrays, {k: v.copy() for k, v in arrays.items()}), [])
 
+    def test_object_arrays_are_never_compared_by_address(self):
+        rows = np.empty(2, dtype=h5py.vlen_dtype(np.dtype("f8")))
+        rows[0], rows[1] = np.array([1.0]), np.array([2.0, 3.0])
+        found = check_common.compare_arrays("file", {"a": rows}, {"a": np.zeros(2)})
+        self.assertIn("object(2,) != float64(2,)", found[0].message)
+        with self.assertRaisesRegex(check_common.CheckFailed, "file:a"):
+            check_common.compare_arrays("file", {"a": rows}, {"a": rows.copy()})
+
     def test_each_array_difference_is_reported(self):
         values = np.arange(6, dtype=np.float32).reshape(2, 3)
         one_ulp, negative_zero = values.copy(), values.copy()
@@ -58,6 +66,40 @@ class ComparisonTest(unittest.TestCase):
                 found = check_common.compare_arrays("file", {"a": values, "joint_targets": values}, {"a": values, **changed})
                 self.assertEqual(len(found), 1, found)
                 self.assertIn("joint_targets", found[0].message)
+
+    def test_record_padding_is_compared(self):
+        record = np.dtype({"names": ["id", "value"], "formats": ["i1", "f8"], "offsets": [0, 8]})
+        data = bytes(range(96))
+        first, same, other = (np.ndarray((2, 3), record, contents, order="F")
+                              for contents in (data, bytearray(data), data[:3] + b"x" + data[4:]))
+        rows = first.view("V16").copy("C").view(record)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "record.npz"
+        for save in (np.savez, np.savez_compressed):
+            path.resolve().relative_to(root)
+            save(path, columns=first, rows=rows, empty=np.zeros((2, 3), dtype="V0", order="F"))
+            arrays = check_common.read_arrays(path)
+            self.assertFalse(arrays["empty"].flags.c_contiguous)
+            self.assertTrue(arrays["empty"].flags.f_contiguous)
+            self.assertTrue(arrays["columns"].flags.writeable)
+            self.assertEqual(arrays["columns"].tobytes(order="F"), data)
+            self.assertEqual(arrays["rows"].tobytes(), rows.view("V16").tobytes())
+        for equal in (same, rows):
+            self.assertEqual(check_common.compare_arrays("file", {"a": first}, {"a": equal}), [])
+        self.assertEqual(check_common.compare_arrays("file", {"a": rows}, {"a": other})[0].values, 1)
+
+    def test_hdf5_byte_order_is_compared(self):
+        with tempfile.TemporaryDirectory() as root:
+            for run, dtype in (("first", "<i4"), ("second", ">i4")):
+                path = Path(root, run, "out.hdf5")
+                self.assertTrue(path.parent.resolve().is_relative_to(Path(root).resolve()))
+                path.parent.mkdir()
+                self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
+                with h5py.File(path, "w") as file:
+                    file["count"] = np.array(0, dtype)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(check_common.compare_dirs(["out.hdf5"], Path(root, "first"), Path(root, "second")), 1)
+            self.assertIn("int32() != >i4()", output.getvalue())
 
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:

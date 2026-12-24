@@ -232,9 +232,9 @@ class GoldenPublicationTest(unittest.TestCase):
         np.savez(self.safe(last), samples=samples)
         with h5py.File(self.safe(recording), "w") as file:
             file["samples"] = samples
-            rows = file.create_dataset("rows", (2,), dtype=h5py.vlen_dtype(np.dtype("f8")))
-            rows[0] = [1.0]
-            rows[1] = [2.0, 3.0]
+            file["done"] = [True, False]
+            file["count"] = np.array(1, ">i4")
+            file["swapped"] = np.zeros(2, {"names": ["a", "b"], "formats": ["f4", "f4"], "offsets": [4, 0]})
         result = self.publish()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(snapshot(self.golden), snapshot(self.outputs))
@@ -250,8 +250,33 @@ class GoldenPublicationTest(unittest.TestCase):
             with h5py.File(self.safe(recording), "r+") as file:
                 file["samples"][:] = samples
             self.assert_refused()
-        with self.subTest(kind="HDF5 variable-length array"):
-            with h5py.File(self.safe(recording), "r+") as file:
-                del file["samples"]
-                file["rows"][1] = [2.0, np.inf]
-            self.assert_refused()
+        short = h5py.h5t.STD_U16LE.copy()
+        short.set_precision(10)
+        state = h5py.enum_dtype({"IDLE": 0, "RUN": 1})
+        for kind, dtype in (("10-bit integer", short), ("array", np.dtype(("f4", 2))), ("enum", state),
+                            ("record with an enum", np.dtype([("state", state)])), ("text", h5py.string_dtype("utf-8", 5)),
+                            ("rows", h5py.vlen_dtype(np.dtype("f8"))), ("reference", h5py.ref_dtype), ("null", None)):
+            with self.subTest(kind=kind):
+                with h5py.File(self.safe(recording), "w") as file:
+                    if dtype is None:
+                        file["values"] = h5py.Empty("f4")
+                    else:
+                        stored = dtype if dtype is short else h5py.h5t.py_create(dtype, logical=True)
+                        h5py.h5d.create(file.id, b"values", stored, h5py.h5s.create_simple((1,)))
+                self.assertIn("recording.hdf5:/values", self.assert_refused())
+        source = self.outputs / "source.hdf5"
+        with h5py.File(self.safe(source), "w") as file:
+            file["values"] = [1.5]
+        layout = h5py.VirtualLayout((1,), "f8")
+        layout[:] = h5py.VirtualSource(source, "values", (1,))
+        for kind, add in (("external link", lambda file: file.update(values=h5py.ExternalLink(source, "values"))),
+                          ("soft link", lambda file: file.update(values=h5py.SoftLink("/other"))),
+                          ("virtual", lambda file: file.create_virtual_dataset("values", layout)),
+                          ("named type", lambda file: file.update(values=np.dtype("f8"))),
+                          ("external storage", lambda file: file.create_dataset("values", (1,), "f8", external=source)),
+                          ("missing storage", lambda file: file.create_dataset("values", (1,), "f8", external="missing"))):
+            with self.subTest(kind=kind):
+                with h5py.File(self.safe(recording), "w") as file:
+                    file["other"] = [1.5]
+                    add(file)
+                self.assertRegex(self.assert_refused(), "recording.hdf5:/.*values")
