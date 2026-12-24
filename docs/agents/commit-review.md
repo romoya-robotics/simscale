@@ -20,7 +20,7 @@
   - the check that shows when the goal is met. The report gives each finding in that form, or says that there are none.
 - Put no finding or conclusion of your own in the brief.
 - When a reviewer runs for more than 30 minutes, stop it. Treat it as a reviewer that exits with an error.
-- If either reviewer exits with an error or its report fails the brief's check, do not commit. Tell the human the command, its output, and each finding of the other reviewer. Until the human requests a retry, run neither reviewer again.
+- If either reviewer exits with an error or its report fails the brief's check, do not commit. Tell the human the command, its output, and each finding of the other reviewer. Until the human requests a retry, run neither reviewer again. On a retry, run both reviewers again in the same round.
 
 ## Findings
 
@@ -33,13 +33,13 @@
 
 ## Rounds
 
-A review has at most three rounds. In each round, both reviewers review the same staged changes.
+A review has at most three rounds. In every attempt of a round, both reviewers review the same staged changes.
 
-A round counts only if both reviewers exit successfully and both reports pass the brief's check. For each round that counts, follow these steps.
+A round ends only when both reviewers exit successfully and both reports pass the brief's check in the same attempt. At the end of each round, follow these steps.
 
-1. Accept each finding whose evidence proves that the staged changes break the commit's intent, a task criterion, or a rule. Accept no other finding.
+1. Include findings from failed attempts in this round. Accept each finding whose evidence proves that the staged changes break the commit's intent, a task criterion, or a rule. Accept no other finding.
 2. An accepted finding stays open until you fix it or the human chooses to leave it unfixed. While the finding and its evidence remain unchanged, honor that choice across reviews of this commit.
-3. After round 1 or 2, fix each open finding whose fix fits the PR's scope and size limit. If you made fixes, start the next round after the last fix. Otherwise, go to step 4.
+3. If a rules PR has used its one automatic fix round, go to step 4. After round 1 or 2, fix each open finding whose fix fits the PR's scope and size limit. In a rules PR, these fixes use the one round allowed by "Changing the rules" in `docs/agents/workflow.md`. If you made fixes, start the next round after the last fix. Otherwise, go to step 4.
 4. After round 3 or a round with no fixes, end the review. If findings remain open, tell the human about each one. Identify any fixes outside the PR's scope or size limit. Ask which to fix in this PR and which to leave unfixed. Until the human decides each open finding, do not commit or make further fixes.
 5. If no findings remain open, commit exactly the staged changes from the last round. Otherwise, make only the fixes the human requested for this PR. After the last requested fix, start a new review at round 1.
 
