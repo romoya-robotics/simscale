@@ -59,6 +59,29 @@ class ComparisonTest(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn("joint_targets", found[0].message)
 
+    def test_record_padding_is_compared(self):
+        record = np.dtype({"names": ["id", "value"], "formats": ["i1", "f8"], "offsets": [0, 8]})
+        data = bytes(range(96))
+        first, same, other = (np.ndarray((2, 3), record, contents, order="F")
+                              for contents in (data, bytearray(data), data[:3] + b"x" + data[4:]))
+        rows = first.view("V16").copy("C").view(record)
+        for equal in (same, rows):
+            self.assertEqual(check_common.compare_arrays("file", {"a": first}, {"a": equal}), [])
+        self.assertEqual(check_common.compare_arrays("file", {"a": rows}, {"a": other})[0].values, 1)
+
+    def test_hdf5_byte_order_is_compared(self):
+        with tempfile.TemporaryDirectory() as root:
+            for run, dtype in (("first", "<i4"), ("second", ">i4")):
+                path = Path(root, run, "out.hdf5")
+                self.assertTrue(path.parent.resolve().is_relative_to(Path(root).resolve()))
+                path.parent.mkdir()
+                self.assertTrue(path.resolve().is_relative_to(Path(root).resolve()))
+                with h5py.File(path, "w") as file:
+                    file["count"] = np.array(0, dtype)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(check_common.compare_dirs(["out.hdf5"], Path(root, "first"), Path(root, "second")), 1)
+            self.assertIn("int32() != >i4()", output.getvalue())
+
     def test_nested_hdf5_dataset_change_fails_the_compare(self):
         with tempfile.TemporaryDirectory() as root:
             for run, value in (("first", 1.0), ("second", 2.0)):
