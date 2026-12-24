@@ -46,6 +46,14 @@ class ComparisonTest(unittest.TestCase):
         arrays = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": np.int64(4)}
         self.assertEqual(check_common.compare_arrays("file", arrays, {k: v.copy() for k, v in arrays.items()}), [])
 
+    def test_object_arrays_are_never_compared_by_address(self):
+        rows = np.empty(2, dtype=h5py.vlen_dtype(np.dtype("f8")))
+        rows[0], rows[1] = np.array([1.0]), np.array([2.0, 3.0])
+        found = check_common.compare_arrays("file", {"a": rows}, {"a": np.zeros(2)})
+        self.assertIn("object(2,) != float64(2,)", found[0].message)
+        with self.assertRaisesRegex(check_common.CheckFailed, "file:a"):
+            check_common.compare_arrays("file", {"a": rows}, {"a": rows.copy()})
+
     def test_each_array_difference_is_reported(self):
         values = np.arange(6, dtype=np.float32).reshape(2, 3)
         one_ulp, negative_zero = values.copy(), values.copy()
@@ -65,6 +73,17 @@ class ComparisonTest(unittest.TestCase):
         first, same, other = (np.ndarray((2, 3), record, contents, order="F")
                               for contents in (data, bytearray(data), data[:3] + b"x" + data[4:]))
         rows = first.view("V16").copy("C").view(record)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "record.npz"
+        for save in (np.savez, np.savez_compressed):
+            path.resolve().relative_to(root)
+            save(path, columns=first, rows=rows, empty=np.zeros((2, 3), dtype="V0", order="F"))
+            arrays = check_common.read_arrays(path)
+            self.assertFalse(arrays["empty"].flags.c_contiguous)
+            self.assertTrue(arrays["empty"].flags.f_contiguous)
+            self.assertTrue(arrays["columns"].flags.writeable)
+            self.assertEqual(arrays["columns"].tobytes(order="F"), data)
+            self.assertEqual(arrays["rows"].tobytes(), rows.view("V16").tobytes())
         for equal in (same, rows):
             self.assertEqual(check_common.compare_arrays("file", {"a": first}, {"a": equal}), [])
         self.assertEqual(check_common.compare_arrays("file", {"a": rows}, {"a": other})[0].values, 1)

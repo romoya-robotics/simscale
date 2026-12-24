@@ -2,6 +2,7 @@ import argparse
 import enum
 import fcntl
 import json
+import math
 import os
 import shutil
 import site
@@ -21,6 +22,7 @@ from zlib import error as ZlibError
 
 import h5py
 import numpy as np
+from numpy.lib._format_impl import _read_array_header
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden"
@@ -212,7 +214,22 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                     if key in arrays:
                         raise ValueError(f"duplicate array {key!r}")
                     with data.zip.open(member) as stream:
-                        arrays[key] = np.lib.format.read_array(stream, allow_pickle=False)
+                        # NumPy has no public header reader for NPY 3.0. Its array reader skips record padding.
+                        shape, fortran, dtype = _read_array_header(stream, np.lib.format.read_magic(stream))
+                        if dtype.hasobject:
+                            raise ValueError(f"{member.filename} contains object references")
+                        if any(length < 0 for length in shape):
+                            raise ValueError(f"{member.filename} has invalid shape {shape}")
+                        size = math.prod(shape) * dtype.itemsize
+                        if size > member.file_size - stream.tell():
+                            raise ValueError(f"{member.filename} contains an incomplete array")
+                        raw = np.empty(size, dtype=np.uint8)
+                        chunk_size = 1 << 20
+                        for start in range(0, size, chunk_size):
+                            chunk = raw[start:start + chunk_size]
+                            if stream.readinto(chunk) != chunk.size:
+                                raise ValueError(f"{member.filename} contains an incomplete array")
+                        arrays[key] = np.ndarray(shape, dtype, raw, order="F" if fortran else "C")
                         if stream.read(1):
                             raise ValueError(f"{member.filename} contains data after the array")
         except (EOFError, ValueError, TokenError, BadZipFile, ZlibError) as error:
@@ -258,11 +275,14 @@ def compare_arrays(name: str, a: dict[str, np.ndarray], b: dict[str, np.ndarray]
     found = [Difference(f"{name}: key {key} is in only one file") for key in sorted(a.keys() ^ b.keys())]
     for key in sorted(a.keys() & b.keys()):
         x, y = np.asarray(a[key]), np.asarray(b[key])
-        # NumPy ignores padding when it compares records, so view each value as plain bytes.
-        x_raw, y_raw = (v.view(f"V{v.itemsize}") for v in (x, y))
         if x.shape != y.shape or x.dtype != y.dtype:
             found.append(Difference(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}"))
-        elif (changed := x_raw != y_raw).any():
+            continue
+        if x.dtype.hasobject:
+            raise CheckFailed(f"{name}:{key}: cannot compare records containing object references")
+        # NumPy ignores padding when it compares records, so view each value as plain bytes.
+        raw = f"V{x.itemsize}"
+        if (changed := x.view(raw) != y.view(raw)).any():
             index = np.unravel_index(changed.argmax(), x.shape)
             message = f"{name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"
             found.append(Difference(message, np.count_nonzero(changed)))
