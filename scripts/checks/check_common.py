@@ -215,13 +215,12 @@ def check_zip_member(file: BinaryIO, member: ZipInfo) -> None:
         else:
             raise ValueError(f"missing ZIP64 sizes for {member.filename}")
     expected = member.CRC, member.compress_size, member.file_size
-    if flags & 8:
-        # Bit 3 puts the checksum and sizes after the data, with an optional descriptor signature.
+    if has_descriptor := flags & 8:
         file.seek(member.header_offset + 30 + name_len + extra_len + member.compress_size)
         descriptor = struct.pack("<IQQ" if zip64 else "<III", *expected)
         if not file.read(len(descriptor) + 4).startswith((descriptor, b"PK\x07\x08" + descriptor)):
             raise ValueError(f"inconsistent data descriptor for {member.filename}")
-    if (crc, packed, size) != expected and not (flags & 8 and crc == packed == size == 0):
+    if (crc, packed, size) != expected and not (has_descriptor and crc == packed == size == 0):
         raise ValueError(f"inconsistent checksum or sizes for {member.filename}")
 
 
@@ -242,13 +241,14 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
                 end = data.zip.fp.read(22)
                 if start != 0 or (end[:4], end[20:]) != (b"PK\5\6", len(data.zip.comment).to_bytes(2, "little")):
                     raise ValueError("found data outside the archive")
-                zip64 = locator.startswith(b"PK\6\7")
-                directory_end = int.from_bytes(locator[8:16], "little") if zip64 else end_offset
+                directory_end = data.zip.fp.seek(data.zip.start_dir)
+                for _ in members:
+                    lengths = struct.unpack("<28x3H12x", data.zip.fp.read(46))
+                    directory_end = data.zip.fp.seek(sum(lengths), os.SEEK_CUR)
                 expected = (0, 0, len(members), len(members), directory_end - data.zip.start_dir, data.zip.start_dir)
-                if zip64:
-                    data.zip.fp.seek(directory_end)
+                if zip64 := locator.startswith(b"PK\6\7"):
                     record = struct.unpack("<4sQ4xII4Q", data.zip.fp.read(56))
-                    if record != (b"PK\6\6", end_offset - directory_end - 32, *expected) or locator[16:] != b"\1\0\0\0":
+                    if record != (b"PK\6\6", end_offset - directory_end - 32, *expected) or locator[8:] != struct.pack("<QI", directory_end, 1):
                         raise ValueError("inconsistent ZIP64 directory")
                 for value, actual, marker in zip(struct.unpack_from("<4HII", end, 4), expected, (0xFFFF,) * 4 + (0xFFFFFFFF,) * 2):
                     if value != actual and not (zip64 and value == marker):

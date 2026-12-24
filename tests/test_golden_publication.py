@@ -233,8 +233,8 @@ class GoldenPublicationTest(unittest.TestCase):
             save(self.safe(path), answer=42)
             original = path.read_bytes()
             directory = original.index(b"PK\x01\x02")
-            for offsets in ((14,), (-18,), (-16,), (-14,), (-12,), (directory + 20,), (directory + 24,),
-                            (directory + 34,), (44, directory + 24), (52, directory + 20, -6)):
+            for offsets in ((14,), (-18,), (-16,), (-14,), (-12,), (44, directory + 24), (52, directory + 20, -6),
+                            *((directory + field,) for field in (20, 24, 28, 30, 32, 34))):
                 with self.subTest(writer=save.__name__, offsets=offsets):
                     damaged = bytearray(original)
                     for offset in offsets:
