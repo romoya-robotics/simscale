@@ -156,6 +156,63 @@ class ComparisonTest(unittest.TestCase):
                     self.assertIn(key, found[0].message)
         self.assertEqual(len(check_common.compare_arrays(path.name, read(), read(record=(8, (1.0, 3.0))))), 2)
 
+    def test_hdf5_references_across_reads(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "refs.hdf5"
+
+        def read(target="first", start=0, null=False, limit=3):
+            path.resolve().relative_to(root)
+            with h5py.File(path, "w", libver="earliest" if limit else "latest") as file:
+                file.create_dataset("first", data=[1, 1, 1], maxshape=(limit,))
+                file["second"] = [1, 1, 1]
+                ref = h5py.Reference() if null else file[target].ref
+                file.create_dataset("scalar", (), dtype=h5py.ref_dtype)[()] = ref
+                file["regions"] = np.array([file["first"].regionref[start:start + 2], h5py.RegionReference()],
+                                           dtype=h5py.regionref_dtype)
+                file["record"] = np.array([(1, ref)], dtype=[("id", "i4"), ("object", h5py.ref_dtype)])
+                rows = file.create_dataset("rows", (1,), dtype=h5py.vlen_dtype(h5py.ref_dtype))
+                rows[0] = np.array([ref, h5py.Reference()], dtype=h5py.ref_dtype)
+            return check_common.read_arrays(path)
+
+        original = read()
+        reference_changes = ["record.object[0]", "rows[0][0]", "scalar[]"]
+        for other, expected in ((check_common.read_arrays(path), []), (read(limit=None), []),
+                                (read("second"), reference_changes),
+                                (read(null=True), reference_changes), (read(start=1), ["regions[0]"])):
+            with self.subTest(expected=expected):
+                found = check_common.compare_arrays(path.name, original, other)
+                self.assertEqual([diff.message.split(":")[1] for diff in found], expected)
+                self.assertEqual([diff.values for diff in found], [1] * len(expected))
+
+    def test_hdf5_reference_uses_owning_file_and_stable_link(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        source, path = root / "source.hdf5", root / "link.hdf5"
+        path.resolve().relative_to(root)
+        with h5py.File(path, "w") as file:
+            file["reference"] = h5py.ExternalLink(source.name, "/reference")
+        for first, second in (("a", "b"), ("b", "a")):
+            source.resolve().relative_to(root)
+            with h5py.File(source, "w", track_order=True) as file:
+                file[second] = file.create_dataset(first, data=[1])
+                file.create_dataset("reference", (), dtype=h5py.ref_dtype)[()] = file[first].ref
+            self.assertEqual(check_common.read_arrays(path)["reference"].item(), b"/a")
+
+    def test_hdf5_invalid_references_are_rejected(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "refs.hdf5"
+        for key in ("dangling", "region"):
+            path.resolve().relative_to(root)
+            with h5py.File(path, "w") as file:
+                target = file.create_dataset("target", data=[1, 2], chunks=True)
+                if key == "dangling":
+                    file.create_dataset(key, (), dtype=h5py.ref_dtype)[()] = target.ref
+                    del file["target"]
+                else:
+                    file.create_dataset(key, (), dtype=h5py.regionref_dtype)[()] = target.regionref[1:]
+                    target.resize((1,))
+            with self.assertRaisesRegex(check_common.CheckFailed, key):
+                check_common.read_arrays(path)
+
     def test_hdf5_array_type_keeps_dataset_dimensions(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         path = root / "out.hdf5"

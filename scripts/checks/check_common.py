@@ -185,6 +185,46 @@ def assert_layer_units(stage, usd, usd_geom) -> None:
     print(f"[CHECK] {len(layers)} layers have the expected units")
 
 
+def reference_value(ref: h5py.Reference, file: h5py.File, paths: dict[int, dict[int, bytes]],
+                    location: str) -> bytes | tuple[bytes, bytes] | None:
+    if not ref:
+        return None
+    try:
+        target = h5py.h5o.get_info(h5py.h5r.dereference(ref, file.id))
+        if target.fileno not in paths:
+            names = {h5py.h5o.get_info(file.id).addr: b"/"}
+            h5py.h5o.visit(file.id, lambda path, info: names.update({info.addr: b"/" + path}), info=True)
+            paths[target.fileno] = names
+        name = paths[target.fileno][target.addr]
+        if not isinstance(ref, h5py.RegionReference):
+            return name
+        region = h5py.h5r.get_region(ref, file.id)
+        if region is None or not region.select_valid():
+            raise CheckFailed(f"{location}: invalid HDF5 region selection for {name!r}")
+        selection = h5py.h5s.create_simple(region.shape)
+        selection.select_copy(region)
+        return name, selection.encode()
+    except (KeyError, RuntimeError, ValueError, OSError) as error:
+        raise CheckFailed(f"{location}: invalid HDF5 reference: {error}") from error
+
+
+def resolve_references(values: np.ndarray, file: h5py.File, paths: dict[int, dict[int, bytes]], location: str) -> None:
+    if not values.dtype.hasobject or h5py.check_string_dtype(values.dtype):
+        return
+    if values.dtype.names:
+        for name in values.dtype.names:
+            resolve_references(values[name], file, paths, f"{location}.{name}")
+        return
+    row_type = h5py.check_vlen_dtype(values.dtype)
+    if isinstance(row_type, np.dtype) and not row_type.hasobject:
+        return
+    for index, value in np.ndenumerate(values):
+        if isinstance(value, np.ndarray):
+            resolve_references(value, file, paths, f"{location}{list(index)}")
+        elif isinstance(value, h5py.Reference):
+            values[index] = reference_value(value, file, paths, f"{location}{list(index)}")
+
+
 def require_finite(values: np.ndarray, location: str) -> None:
     if values.dtype.names:
         for name in values.dtype.names:
@@ -231,12 +271,15 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
             raise CheckFailed(f"{path}: expected an NPZ archive: {error}") from error
     else:
         arrays = {}
+        paths = {}
         with h5py.File(path, "r") as file:
             for item in datasets(file):
                 value = item[...]
                 if item.shape is not None and item.dtype.subdtype:
                     dtype = np.dtype(value.dtype, metadata={"hdf5_array_dtype": item.dtype})
                     value = np.asarray(value, dtype=dtype)
+                if isinstance(value, np.ndarray) and value.dtype.hasobject:
+                    resolve_references(value, item.file, paths, f"{path}:{item.name}")
                 arrays[item.name.removeprefix("/")] = value
     for key, value in arrays.items():
         require_finite(np.asarray(value), f"{path}:{key}")
