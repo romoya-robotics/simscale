@@ -135,6 +135,23 @@ class GoldenPublicationTest(unittest.TestCase):
                     actual = check_common.read_arrays(path)["records"]
                     self.assertEqual((actual.shape, actual.dtype), (records.shape, records.dtype))
 
+    def test_record_layouts(self):
+        path = self.outputs / "last.npz"
+        for save in (np.savez, np.savez_compressed):
+            for order in ("C", "F"):
+                with self.subTest(save=save.__name__, order=order):
+                    records = np.zeros((4, 2), dtype="V0", order=order)
+                    dtype = np.dtype({"names": ["id"], "formats": ["u1"], "itemsize": 4})
+                    padded = np.ndarray((2, 3), dtype, bytes(range(24)), order=order)
+                    save(self.safe(path), records=records, padded=padded)
+                    arrays = check_common.read_arrays(path)
+                    self.assertEqual((arrays["records"].shape, arrays["records"].dtype), (records.shape, records.dtype))
+                    rows = padded.view("V4").copy("C")
+                    expected = {"records": records, "padded": rows.view(dtype)}
+                    self.assertEqual(check_common.compare_arrays(path.name, arrays, expected), [])
+                    expected["padded"].view("u1")[0, 1] = 0
+                    self.assertEqual([d.values for d in check_common.compare_arrays(path.name, arrays, expected)], [1])
+
     def test_publish_missing_and_existing(self):
         path = self.outputs / "last.npz"
         np.savez_compressed(self.safe(path), **{"value": 12, "value.npy": 17})
@@ -222,16 +239,27 @@ class GoldenPublicationTest(unittest.TestCase):
         with self.subTest(kind="overlapping keys"):
             np.savez(self.safe(last), **{"value": 1, "value.npy": np.nan})
             self.assert_refused()
+        with self.subTest(kind="malformed array"):
+            np.savez(self.safe(last), value=1)
+            with zipfile.ZipFile(self.safe(last), "a") as archive:
+                archive.writestr(zipfile.ZipInfo("broken.npy"), b"invalid array")
+            self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
         for kind, members in (("duplicate array key", [("value.npy", array)] * 2),
                               ("name without a suffix", [("value", array)]), ("reserved name", [("file.npy", array)]),
                               ("another spelling of the type", [("value.npy", array.replace(b"<f8", b"=f8"))]),
-                              ("malformed array", [("value.npy", b"invalid array")]),
+                              ("malformed member", [("value.npy", b"invalid array")]),
                               ("damaged header", [("value.npy", array.replace(b"), }", b"),  "))])):
             with self.subTest(kind=kind):
                 self.write_members(members)
                 self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
-        with self.subTest(kind="two arrays in one member"):
+        with self.subTest(kind="repeated array in one member"):
             self.write_members([("values.npy", array * 2)])
+            self.assertIn("values.npy", self.assert_refused())
+        with self.subTest(kind="two arrays in one member"):
+            with zipfile.ZipFile(self.safe(last), "w") as archive:
+                with archive.open("values.npy", "w") as stream:
+                    np.save(stream, [1.5], allow_pickle=False)
+                    np.save(stream, [2.5], allow_pickle=False)
             self.assertIn("values.npy", self.assert_refused())
 
     def test_golden_archives_are_readable(self):

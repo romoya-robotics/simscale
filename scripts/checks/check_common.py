@@ -2,6 +2,7 @@ import argparse
 import enum
 import fcntl
 import json
+import math
 import os
 import shutil
 import site
@@ -17,11 +18,12 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path
 from tokenize import TokenError
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 from zlib import error as ZlibError
 
 import h5py
 import numpy as np
+from numpy.lib._format_impl import _read_array_header
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden"
@@ -201,19 +203,31 @@ def read_arrays(path: Path) -> dict[str, np.ndarray]:
         contents, rewritten = path.read_bytes(), BytesIO()
         arrays = {}
         try:
-            with ZipFile(BytesIO(contents)) as archive:
-                members = archive.infolist()
+            with np.lib.npyio.NpzFile(BytesIO(contents), allow_pickle=False) as data:
+                members = data.zip.infolist()
                 for member in members:
-                    data = archive.read(member)
-                    stream = BytesIO(data)
-                    value = np.lib.format.read_array(stream, allow_pickle=False)
-                    if stream.read(1):
-                        raise ValueError(f"{member.filename} contains data after the array")
-                    # NumPy does not copy record padding from a stream, so view the stored bytes.
-                    # Zero-width records have identical strides in both orders.
-                    order = "F" if value.flags.f_contiguous else "C"
-                    value = np.ndarray(value.shape, value.dtype, data, len(data) - value.nbytes, order=order)
-                    arrays[member.filename.removesuffix(".npy")] = value
+                    key = member.filename.removesuffix(".npy")
+                    if key in arrays:
+                        raise ValueError(f"duplicate array {key!r}")
+                    with data.zip.open(member) as stream:
+                        # NumPy has no public header reader for NPY 3.0. Its array reader skips record padding.
+                        shape, fortran, dtype = _read_array_header(stream, np.lib.format.read_magic(stream))
+                        if dtype.hasobject:
+                            raise ValueError(f"{member.filename} contains object references")
+                        if any(length < 0 for length in shape):
+                            raise ValueError(f"{member.filename} has invalid shape {shape}")
+                        size = math.prod(shape) * dtype.itemsize
+                        if size > member.file_size - stream.tell():
+                            raise ValueError(f"{member.filename} contains an incomplete array")
+                        raw = np.empty(size, dtype=np.uint8)
+                        chunk_size = 1 << 20
+                        for start in range(0, size, chunk_size):
+                            chunk = raw[start:start + chunk_size]
+                            if stream.readinto(chunk) != chunk.size:
+                                raise ValueError(f"{member.filename} contains an incomplete array")
+                        arrays[key] = np.ndarray(shape, dtype, raw, order="F" if fortran else "C")
+                        if stream.read(1):
+                            raise ValueError(f"{member.filename} contains data after the array")
                 save = np.savez_compressed if any(member.compress_type for member in members) else np.savez
             save(rewritten, **arrays)
             if rewritten.getvalue() != contents:
@@ -252,9 +266,12 @@ def compare_arrays(name: str, a: dict[str, np.ndarray], b: dict[str, np.ndarray]
         x, y = np.asarray(a[key]), np.asarray(b[key])
         if x.shape != y.shape or x.dtype != y.dtype:
             found.append(Difference(f"{name}:{key}: {x.dtype}{x.shape} != {y.dtype}{y.shape}"))
-        elif x.tobytes() != y.tobytes():
-            x_bytes, y_bytes = (np.frombuffer(v.tobytes(), np.uint8).reshape(v.size, -1) for v in (x, y))
-            changed = (x_bytes != y_bytes).any(axis=1)
+            continue
+        if x.dtype.hasobject:
+            raise CheckFailed(f"{name}:{key}: cannot compare records containing object references")
+        # NumPy ignores padding when it compares records, so view each value as plain bytes.
+        raw = f"V{x.itemsize}"
+        if (changed := x.view(raw) != y.view(raw)).any():
             index = np.unravel_index(changed.argmax(), x.shape)
             message = f"{name}:{key}{[int(i) for i in index]}: {x[index]!r} != {y[index]!r}"
             found.append(Difference(message, np.count_nonzero(changed)))
