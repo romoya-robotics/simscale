@@ -106,10 +106,9 @@ class GoldenPublicationTest(unittest.TestCase):
     def write_members(self, members):
         path = self.outputs / "last.npz"
         with zipfile.ZipFile(self.safe(path), "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.comment = b"run 7"
-            for name, value in members:
-                with archive.open(name, "w") as stream:
-                    np.save(stream, value, allow_pickle=False)
+            for name, contents in members:
+                with archive.open(name, "w", force_zip64=True) as stream:
+                    stream.write(contents)
         return path
 
     def assert_refused(self, *, launched=True, **env):
@@ -127,7 +126,8 @@ class GoldenPublicationTest(unittest.TestCase):
         self.assertIn("simscale/__init__.py", self.assert_refused(launched=False))
 
     def test_publish_missing_and_existing(self):
-        path = self.write_members((("value", 12), ("value.npy.npy", 17)))
+        path = self.outputs / "last.npz"
+        np.savez_compressed(self.safe(path), **{"value": 12, "value.npy": 17})
         arrays = check_common.read_arrays(path)
         self.assertEqual(set(arrays), {"value", "value.npy"})
         self.assertEqual(arrays["value"], 12)
@@ -191,39 +191,54 @@ class GoldenPublicationTest(unittest.TestCase):
         single = self.folder / "single.npy"
         np.save(self.safe(single), [1.5])
         archive = last.read_bytes()
-        packed = self.write_members([("value", 1)]).read_bytes()
+        array = single.read_bytes()
+        packed = self.write_members([("value.npy", array)]).read_bytes()
+        self.assertEqual(check_common.read_arrays(last), {"value": 1.5})
         for kind, contents in (("empty", b""), ("truncated NPZ", archive[:16]),
-                               ("single NPY", single.read_bytes()),
+                               ("single NPY", array),
                                ("prefixed NPZ", b"recording result\n" + archive),
                                ("two archives", archive * 2),
                                ("empty archive after an archive", archive + b"PK\5\6" + bytes(18)),
-                               ("array after an archive", archive + single.read_bytes()),
-                               ("damaged header", archive.replace(b"), }", b"),  ")),
-                               ("damaged compression", packed[:35] + b"\xff" + packed[36:]),
-                               ("truncated comment", packed[:-1])):
+                               ("array after an archive", archive + array),
+                               ("truncated comment", archive[:-2] + b"\2\0c"),
+                               ("short extra field", archive[:41] + b"\x11" + archive[42:]),
+                               ("damaged compression", packed[:59] + b"\xff" + packed[60:])):
             with self.subTest(kind=kind):
                 self.safe(last).write_bytes(contents)
                 self.assertIn("last.npz: expected an NPZ archive", self.assert_refused().splitlines()[-1])
         with self.subTest(kind="object array"):
             np.savez(self.safe(last), value=[None])
             self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
-        with self.subTest(kind="duplicate array key"):
-            self.write_members((("value", 12), ("value.npy", 17)))
-            self.assert_refused()
         with self.subTest(kind="overlapping keys"):
             np.savez(self.safe(last), **{"value": 1, "value.npy": np.nan})
             self.assert_refused()
-        with self.subTest(kind="malformed array"):
-            np.savez(self.safe(last), value=1)
-            with zipfile.ZipFile(self.safe(last), "a") as archive:
-                archive.writestr("broken.npy", b"invalid array")
-            self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
+        for kind, members in (("duplicate array key", [("value.npy", array)] * 2),
+                              ("name without a suffix", [("value", array)]), ("reserved name", [("file.npy", array)]),
+                              ("another spelling of the type", [("value.npy", array.replace(b"<f8", b"=f8"))]),
+                              ("malformed array", [("value.npy", b"invalid array")]),
+                              ("damaged header", [("value.npy", array.replace(b"), }", b"),  "))])):
+            with self.subTest(kind=kind):
+                self.write_members(members)
+                self.assertIn("last.npz: expected an NPZ archive", self.assert_refused())
         with self.subTest(kind="two arrays in one member"):
-            with zipfile.ZipFile(self.safe(last), "w") as archive:
-                with archive.open("values.npy", "w") as stream:
-                    np.save(stream, [1.5], allow_pickle=False)
-                    np.save(stream, [2.5], allow_pickle=False)
+            self.write_members([("values.npy", array * 2)])
             self.assertIn("values.npy", self.assert_refused())
+
+    def test_golden_archives_are_readable(self):
+        self.assertTrue([check_common.read_arrays(path) for path in check_common.GOLDEN_DIR.glob("*.npz")])
+
+    def test_invalid_worker_outputs_at_every_byte(self):
+        path = self.outputs / "last.npz"
+        record = np.frombuffer(bytes(range(32)), np.dtype([("id", "i1"), ("value", "f8")], align=True))
+        for save in (np.savez, np.savez_compressed):
+            save(self.safe(path), record=record, grid=np.asfortranarray(np.arange(6.0).reshape(2, 3)))
+            contents = path.read_bytes()
+            self.assertEqual(check_common.read_arrays(path)["record"].tobytes(), record.tobytes())
+            for i, byte in enumerate(contents):
+                for damage in (bytes([byte ^ 1]), b"", bytes([byte, 0])):
+                    self.safe(path).write_bytes(contents[:i] + damage + contents[i + 1:])
+                    with self.subTest(writer=save.__name__, i=i, damage=damage), self.assertRaises(check_common.CheckFailed):
+                        check_common.read_arrays(path)
 
     def test_invalid_worker_outputs_in_records(self):
         samples = np.zeros(2, dtype=[("id", "i4"), ("pose", [("xyz", "f8", 3), ("angle", "c16")])])
