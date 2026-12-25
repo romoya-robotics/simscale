@@ -14,10 +14,11 @@ The rules are `AGENTS.md` and `docs/agents/`. Their text can differ between `ori
   - In all other cases, including when you cannot verify the rules, end the old assignment. Tell the subagent to stop.
     - Even if you cannot reach it, reject further results from that assignment.
     - Preserve its edits. Resume unfinished work under your rules without sharing writable files with the old subagent.
-  - At session start, after each such fetch, and at each handoff, recheck required code reviews for unfinished work.
-    - Apply "Check each report" in `docs/agents/review.md` under your current rules, including for reports already accepted.
-    - Repeat interrupted reviews and reviews with rejected or unverifiable reports under your current rules.
-    - Do not reopen completed commits.
+  - At session start, after each such fetch, and at each handoff, recheck code reviews for unfinished work.
+    - Exclude pre-commit reviews for commits already made. Do not reopen those commits.
+    - Apply "Check each report" in `docs/agents/review.md` under your current rules, even for reports already accepted.
+    - Check optional reports too. Discard rejected or unverifiable optional reports. They need no replacement.
+    - If a required review was interrupted or its report is rejected or unverifiable, repeat it under your current rules.
 - In the main session, while `origin/main` has no rules, follow the version in your checkout. Before you start a subagent, commit that version and push its branch. Start no task until the rules and `docs/tasks/_template/` are on `origin/main`.
 - When `origin` has no `main` branch, ask the human to create it.
 - In a subagent other than a scenario run, follow the version at the commit that your brief names. Read it from that commit, not from your files or your context. Do not switch to a newer version when `origin/main` moves.
