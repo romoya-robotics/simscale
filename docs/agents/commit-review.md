@@ -16,6 +16,7 @@
   - the intent of the commit
   - an instruction to read the staged changes from git
   - `AGENTS.md` and `docs/agents/` as the rules to check
+  - for a work item, an instruction to check the applicable criteria in `prd.md` and `design.md`, except `human` rows
   - the goal to report each finding with its file and line, the failure, and the evidence
   - the check that shows when the goal is met. The report gives each finding in that form, or says that there are none.
 - Put no finding or conclusion of your own in the brief.
@@ -39,7 +40,7 @@ For each fix, stage only the changes needed to resolve the finding. Before you m
 
 A round ends only when both reviewers exit successfully and both reports pass the brief's check in the same attempt. At the end of each round, follow these steps.
 
-1. Include findings from failed attempts in this round. Accept each finding whose evidence proves that the staged changes break the commit's intent, a task criterion, or a rule. Accept no other finding.
+1. Include findings from failed attempts in this round. Accept each finding that proves staged changes violate commit intent, a task criterion, a work item criterion, or a rule. Accept no other finding.
 2. An accepted finding stays open until you fix it or the human chooses to leave it unfixed. While the finding and its evidence remain unchanged, honor that choice across reviews of this commit.
 3. If a rules PR has used its one automatic fix round, go to step 4. After round 1 or 2, fix each open finding whose fix fits the PR's scope and size limit. In a rules PR, these fixes use the one round allowed by "Changing the rules" in `docs/agents/workflow.md`. If you made fixes, start the next round after the last fix. Otherwise, go to step 4.
 4. After round 3 or a round with no fixes, end the review. If findings remain open, tell the human about each one. Identify any fixes outside the PR's scope or size limit. Ask which to fix in this commit and which to leave unfixed. Until the human decides each open finding, do not commit or make further fixes.
