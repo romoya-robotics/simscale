@@ -6,8 +6,12 @@ The rules are `AGENTS.md` and `docs/agents/`. Their text can differ between `ori
 
 - In the main session, when `origin/main` has the rules, follow the version there. After each fetch that moves `origin/main`, read it again.
   - At session start and after each such fetch, check the rules of each active subagent except scenario runs.
+  - Before expanding an assignment, repeat this check for the new scope.
   - Compare `AGENTS.md` and `docs/agents/` at both commits. If both match, keep the assignment and its original rules commit.
-  - If the rules differ or you cannot verify them, end the old assignment. Tell the subagent to stop.
+  - If the rules differ, keep the assignment and its original rules commit only when you verify both conditions:
+    - The changes do not affect the assigned work.
+    - The assignment excludes performing or requesting code reviews, even through other agents.
+  - In all other cases, including when you cannot verify the rules, end the old assignment. Tell the subagent to stop.
     - Even if you cannot reach it, reject further results from that assignment.
     - Preserve its edits. Resume unfinished work under your rules without sharing writable files with the old subagent.
     - Keep reviews accepted before the handoff. Under your rules, repeat any other required code review the subagent performed or requested.

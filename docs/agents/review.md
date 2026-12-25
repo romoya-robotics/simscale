@@ -1,8 +1,13 @@
 # Code review
 
+## Before each review
+
+- Before inspecting changes or requesting a review, read this full guide from the rules commit that `docs/agents/workflow.md` specifies.
+- Use a tool that records the read and its full output for verification. Repeat the read for each review.
+- If you cannot provide that evidence, stop the review and report why.
+
 ## Review the code
 
-- Before inspecting the changes, read this guide from the rules commit that `docs/agents/workflow.md` specifies.
 - Check the code against the applicable rules in `AGENTS.md` and `docs/agents/`.
 - In your report, give the rules commit and the git blob id of this guide.
 - For each finding, give the file, line, failure, and evidence.
@@ -13,18 +18,19 @@
 - Compare the reviewer's rules with yours as `docs/agents/workflow.md` specifies.
 - If the rules differ or you cannot verify them, start a new reviewer with your rules commit.
 - In each brief, name the assigned rules commit and `docs/agents/review.md`.
-- Tell the reviewer to read the full guide from that commit before inspecting the changes.
+- Require a recorded read of the full guide from that commit before the reviewer inspects the changes.
 - Require the reviewer to follow the guide and report both ids.
-- Tell the reviewer to stop the review and report any failure to read the guide.
-- If a required reviewer lacks access, report the review as blocked. Never expand access or skip a required reviewer.
+- Tell the reviewer to stop and report any failure to read the guide or show the recorded read.
+- If a required reviewer lacks access or cannot show the read, report the review as blocked.
+- Never expand access or skip a required reviewer.
 
 ## Check each report
 
 1. Check that the report names the assigned rules commit and the guide's blob id at that commit.
    Verify that the rules at that commit still match yours.
-2. For each review, including repeats, verify that the reviewer received the full guide before inspecting the changes.
-   - Use the tool output from that review as evidence. A blob id alone identifies only the version.
-   - When sharing the guide is permitted, a brief containing its exact text before the changes also proves delivery.
-   - Even with that brief, require the reviewer to read the guide from the rules commit.
+2. Check the reviewer's tool record for this review, including each repeat.
+   - Verify that the reviewer read the guide from the assigned commit after assignment and before inspecting the changes.
+   - Match the full output of the successful read against the guide at that commit.
+   - Never substitute a brief, a blob id, a reviewer's statement, or a previous read for this record.
 
 If either check fails or lacks evidence, reject the report and explain why.
