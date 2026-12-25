@@ -35,6 +35,8 @@
 
 A review has at most three rounds. In every attempt of a round, both reviewers review the same staged changes.
 
+For each fix, stage only the changes needed to resolve the finding. Before you mark the finding fixed or start another round, check that the staged changes resolve it.
+
 A round ends only when both reviewers exit successfully and both reports pass the brief's check in the same attempt. At the end of each round, follow these steps.
 
 1. Include findings from failed attempts in this round. Accept each finding whose evidence proves that the staged changes break the commit's intent, a task criterion, or a rule. Accept no other finding.
