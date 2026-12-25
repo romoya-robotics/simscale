@@ -14,7 +14,10 @@ The rules are `AGENTS.md` and `docs/agents/`. Their text can differ between `ori
   - In all other cases, including when you cannot verify the rules, end the old assignment. Tell the subagent to stop.
     - Even if you cannot reach it, reject further results from that assignment.
     - Preserve its edits. Resume unfinished work under your rules without sharing writable files with the old subagent.
-    - Keep reviews accepted before the handoff. Under your rules, repeat any other required code review the subagent performed or requested.
+  - At session start, after each such fetch, and at each handoff, recheck required code reviews for unfinished work.
+    - Apply "Check each report" in `docs/agents/review.md` under your current rules, including for reports already accepted.
+    - Repeat interrupted reviews and reviews with rejected or unverifiable reports under your current rules.
+    - Do not reopen completed commits.
 - In the main session, while `origin/main` has no rules, follow the version in your checkout. Before you start a subagent, commit that version and push its branch. Start no task until the rules and `docs/tasks/_template/` are on `origin/main`.
 - When `origin` has no `main` branch, ask the human to create it.
 - In a subagent other than a scenario run, follow the version at the commit that your brief names. Read it from that commit, not from your files or your context. Do not switch to a newer version when `origin/main` moves.
@@ -55,7 +58,7 @@ The rules are `AGENTS.md` and `docs/agents/`. Their text can differ between `ori
   - a dependency update
   - a change to lint or CI configuration
   - a change to a document that is not a gate document
-- Each change that is not a chore belongs to a task. A PR that was opened before a rule merged need not follow that rule. A later PR fixes each break of it. This is an exception to each rule of `AGENTS.md` and `docs/agents/`. The exception does not cover `docs/agents/review.md` or any rule that requires its use or verification. When the human calls a change a task, it is a task, even when it fits the chore definition.
+- Each change that is not a chore belongs to a task. A PR that was opened before a rule merged need not follow that rule. A later PR fixes each break of it. This is an exception to each rule of `AGENTS.md` and `docs/agents/`. The exception does not cover `docs/agents/review.md` or any rule that requires its use or verification. Assignment checks, handoffs, and the rule to repeat both commit reviews also apply to older PRs. When the human calls a change a task, it is a task, even when it fits the chore definition.
 
 ## Task lifecycle
 

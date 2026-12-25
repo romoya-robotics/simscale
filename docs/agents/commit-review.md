@@ -11,6 +11,7 @@ Before each commit, Claude Code and Codex each review the staged changes.
 
 - Start each reviewer as a new process of its tool. Give it no context from your session other than its brief.
 - Run the two reviewers at the same time.
+- If either review must repeat, restart both together. Give both reviewers the same updated brief under the current rules.
 - While the reviewers run, do not change the staged changes.
 - Run each reviewer with settings that do not let it change files.
 - Write each brief as "Subagent briefs" in `docs/agents/workflow.md` says.
