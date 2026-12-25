@@ -40,10 +40,10 @@ For each fix, stage only the changes needed to resolve the finding. Before you m
 
 A round ends only when both reviewers exit successfully and both reports pass the brief's check in the same attempt. At the end of each round, follow these steps.
 
-1. Include findings from failed attempts in this round. Accept each finding that proves staged changes violate commit intent, a task criterion, a work item criterion, or a rule. Accept no other finding.
+1. Include findings from failed attempts in this round. Accept each finding that proves staged changes violate commit intent, a task criterion, a work item criterion, or a rule. For a `human` row, require the human's verdict as proof. Accept no other finding.
 2. An accepted finding stays open until you fix it or the human chooses to leave it unfixed. While the finding and its evidence remain unchanged, honor that choice across reviews of this commit.
 3. If a rules PR has used its one automatic fix round, go to step 4. After round 1 or 2, fix each open finding whose fix fits the PR's scope and size limit. In a rules PR, these fixes use the one round allowed by "Changing the rules" in `docs/agents/workflow.md`. If you made fixes, start the next round after the last fix. Otherwise, go to step 4.
 4. After round 3 or a round with no fixes, end the review. If findings remain open, tell the human about each one. Identify any fixes outside the PR's scope or size limit. Ask which to fix in this commit and which to leave unfixed. Until the human decides each open finding, do not commit or make further fixes.
-5. Make any remaining fixes the human requested for this commit. If the staged changes differ from those in the last round, start a new review at round 1. Otherwise, if no findings remain open, commit exactly the staged changes from the last round.
+5. Make any remaining fixes the human requested for this commit. Recheck each fix against the staged changes. Reopen each finding that the fix no longer resolves. If the staged changes differ from those in the last round, start a new review at round 1. If they match but findings remain open, return to step 4. If they match and no findings remain open, commit exactly the staged changes from the last round.
 
 Except in step 3, fix only findings the human asks you to fix. Without a request for a work item or chore for a specific finding, start neither for that finding. This is an exception to "Pull requests" in `docs/agents/workflow.md`.
