@@ -34,7 +34,7 @@
 
 ## Rounds
 
-A review has at most three rounds. In every attempt of a round, both reviewers review the same staged changes.
+A review has at most three rounds. Use one version of the staged changes for both reviewers and all attempts in a round.
 
 For each fix, stage only the changes needed to resolve the finding. Before you mark the finding fixed or start another round, check that the staged changes resolve it.
 
