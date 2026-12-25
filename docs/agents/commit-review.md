@@ -9,16 +9,20 @@
 
 - Start each reviewer as a new process of its tool. Give it no context from your session other than its brief.
 - Run the two reviewers at the same time.
+- When repeating either review, restart both together with the same updated brief under the current rules.
+- Apply the retry and round rules below even at handoff.
 - While the reviewers run, do not change the staged changes.
 - Run each reviewer with settings that do not let it change files.
 - Write each brief as "Subagent briefs" in `docs/agents/workflow.md` says.
 - Give both reviewers the same brief. Also put these parts in the brief:
   - the intent of the commit
   - an instruction to read the staged changes from git
+  - for a code review, the brief requirements in `docs/agents/review.md`
   - `AGENTS.md` and `docs/agents/` as the rules to check
   - for a work item, an instruction to check the applicable criteria in `prd.md` and `design.md`, except `human` rows
   - the goal to report each finding with its file and line, the failure, and the evidence
   - the check that shows when the goal is met. The report gives each finding in that form, or says that there are none.
+    - For a code review, include all checks from "Check each report" in `docs/agents/review.md` in this check.
 - Put no finding or conclusion of your own in the brief.
 - When a reviewer runs for more than 30 minutes, stop it. Treat it as a reviewer that exits with an error.
 - If either reviewer exits with an error or its report fails the brief's check, do not commit. Tell the human the command, its output, and each finding of the other reviewer. Until the human requests a retry, run neither reviewer again. On a retry, run both reviewers again in the same round.

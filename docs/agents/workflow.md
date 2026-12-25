@@ -5,6 +5,20 @@
 The rules are `AGENTS.md` and `docs/agents/`. Their text can differ between `origin/main`, a branch, a checkout, and your context. Follow one version:
 
 - In the main session, when `origin/main` has the rules, follow the version there. After each fetch that moves `origin/main`, read it again.
+  - At session start and after each such fetch, check the rules of each active subagent except scenario runs.
+  - Before expanding an assignment, repeat this check for the new scope.
+  - Compare `AGENTS.md` and `docs/agents/` at both commits. If both match, keep the assignment and its original rules commit.
+  - If the rules differ, keep the assignment and its original rules commit only when you verify both conditions:
+    - The changes do not affect the assigned work.
+    - The assignment excludes performing or requesting code reviews, even through other agents.
+  - In all other cases, including when you cannot verify the rules, end the old assignment. Tell the subagent to stop.
+    - Even if you cannot reach it, reject further results from that assignment.
+    - Preserve its edits. Resume unfinished work under your rules without sharing writable files with the old subagent.
+  - At session start, after each such fetch, and at each handoff, recheck code reviews for unfinished work.
+    - Exclude pre-commit reviews for commits already made. Do not reopen those commits.
+    - Apply "Check each report" in `docs/agents/review.md` under your current rules, even for reports already accepted.
+    - Check optional reports too. Discard rejected or unverifiable optional reports. They need no replacement.
+    - If a required review was interrupted or its report is rejected or unverifiable, repeat it under your current rules.
 - In the main session, while `origin/main` has no rules, follow the version in your checkout. Before you start a subagent, commit that version and push its branch. Start no task until the rules and `docs/tasks/_template/` are on `origin/main`.
 - When `origin` has no `main` branch, ask the human to create it.
 - In a subagent other than a scenario run, follow the version at the commit that your brief names. Read it from that commit, not from your files or your context. Do not switch to a newer version when `origin/main` moves.
@@ -45,7 +59,7 @@ The rules are `AGENTS.md` and `docs/agents/`. Their text can differ between `ori
   - a dependency update
   - a change to lint or CI configuration
   - a change to a document that is not a gate document
-- Each change that is not a chore belongs to a task. A PR that was opened before a rule merged need not follow that rule. A later PR fixes each break of it. This is an exception to each rule of `AGENTS.md` and `docs/agents/`. When the human calls a change a task, it is a task, even when it fits the chore definition.
+- Each change that is not a chore belongs to a task. A PR that was opened before a rule merged need not follow that rule. A later PR fixes each break of it. This is an exception to each rule of `AGENTS.md` and `docs/agents/`. The exception does not cover `docs/agents/review.md` or any rule that requires its use or verification. Assignment checks, handoffs, and the rule to repeat both commit reviews also apply to older PRs. When the human calls a change a task, it is a task, even when it fits the chore definition.
 
 ## Task lifecycle
 
