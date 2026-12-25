@@ -15,6 +15,7 @@
 
 ## When you ask another agent to review code
 
+- Keep each request, your rules commit, and your recorded read together for handoff.
 - Compare the reviewer's rules with yours as `docs/agents/workflow.md` specifies.
 - If the rules differ or you cannot verify them, start a new reviewer with your rules commit.
 - In each brief, name the assigned rules commit and `docs/agents/review.md`.
@@ -27,10 +28,11 @@
 ## Check each report
 
 1. Check that the report names the assigned rules commit and the guide's blob id at that commit.
-   Verify that the rules at that commit still match yours.
-2. Check the reviewer's tool record for this review, including each repeat.
+2. Check the tool records for this review, including each repeat.
+   - Identify the original requester. If an agent requested the review, verify its own fresh read before it sent this request.
    - Verify that the reviewer read the guide from the assigned commit after assignment and before inspecting the changes.
-   - Match the full output of the successful read against the guide at that commit.
-   - Never substitute a brief, a blob id, a reviewer's statement, or a previous read for this record.
+   - For each read, verify that the agent used its own rules commit and that those rules still match yours.
+   - Verify that each read succeeded. Match its full output against the guide at that agent's commit.
+   - Never substitute a brief, a blob id, an agent's statement, or a previous read for a required record.
 
 If either check fails or lacks evidence, reject the report and explain why.
